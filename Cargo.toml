@@ -2,5 +2,17 @@
 name = "rdirstat"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal disk usage browser: size on disk, apparent size, and file count, with HTML export."
+license = "MIT"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+jiff = "1.1.0"
+ratatui = "0.30.2"
+serde_json = "1.0.154"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
