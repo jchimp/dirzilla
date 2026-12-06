@@ -10,7 +10,12 @@ Works on Windows, Linux, and macOS.
 
 ## Install
 
-Needs a Rust toolchain ([rustup](https://rustup.rs/)).
+**Windows, no Rust needed:** download `rdirstat-<version>.zip` from the
+[releases page](https://github.com/jchimp/rust-dirstat/releases), unzip it, and double-click
+`install.cmd`. It copies `rdirstat.exe` to `%LOCALAPPDATA%\Programs\rdirstat` and adds that
+folder to your PATH (no admin rights). `install.cmd -Uninstall` removes it.
+
+**From source:** needs a Rust toolchain ([rustup](https://rustup.rs/)), 1.88 or later.
 
 ```sh
 cargo install --git https://github.com/jchimp/rust-dirstat   # from GitHub
@@ -94,6 +99,9 @@ cargo clippy --all-targets
 cargo fmt --check
 cargo run -- .
 ```
+
+Build and release details: [scripts/BUILD.md](scripts/BUILD.md) and
+[scripts/RELEASE.md](scripts/RELEASE.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
