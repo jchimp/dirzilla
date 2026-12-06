@@ -1,10 +1,15 @@
 //! Walk a folder tree and build a [`Tree`] with rolled-up totals.
 
+use std::any::Any;
 use std::fmt;
 use std::fs::{self, ReadDir};
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::disksize::{DiskSizeFn, make_disk_size_fn};
@@ -61,6 +66,8 @@ pub struct ScanOptions<'a> {
     pub progress_interval: Duration,
     /// Override for size on disk; `None` means the platform estimate.
     pub disk_size: Option<DiskSizeFn>,
+    /// Folders read at the same time. 0 is treated as 1.
+    pub threads: usize,
 }
 
 impl Default for ScanOptions<'_> {
@@ -70,8 +77,20 @@ impl Default for ScanOptions<'_> {
             cancel: None,
             progress_interval: Duration::from_millis(100),
             disk_size: None,
+            threads: default_threads(),
         }
     }
+}
+
+/// Most worker threads [`default_threads`] picks. Past this, an SSD gains little and the
+/// readers only compete for the same disk.
+pub const MAX_DEFAULT_THREADS: usize = 8;
+
+/// The CPU count, capped at [`MAX_DEFAULT_THREADS`]; 1 when the OS cannot tell.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_DEFAULT_THREADS)
 }
 
 /// Scan `root` and return the tree.
@@ -79,15 +98,82 @@ impl Default for ScanOptions<'_> {
 /// `root` is made absolute with [`std::path::absolute`] (not `canonicalize`, which gives
 /// `\?\` paths on Windows); the root node's name is that absolute path as a string.
 /// Symlinks and junctions are listed as zero-size file nodes and never followed.
+///
+/// Up to `opts.threads` folders are read at the same time. A panic in a worker thread (for
+/// example in the `disk_size` override) stops the other workers and is re-raised here.
 pub fn scan(root: &Path, opts: ScanOptions<'_>) -> Result<ScanResult, ScanError> {
     scan_with(root, opts, |p| fs::read_dir(p))
+}
+
+/// One entry of a folder listing, as read by a worker.
+enum Entry {
+    /// Symlink or junction: listed, never followed.
+    Link(Box<str>),
+    Dir(Box<str>, PathBuf),
+    File {
+        name: Box<str>,
+        size: u64,
+        disk: u64,
+    },
+}
+
+/// One whole folder, read by one worker.
+struct Listing {
+    id: NodeId,
+    path: PathBuf,
+    /// `Err` holds the [`strerror`] text of a folder that could not be opened.
+    entries: Result<Vec<Entry>, String>,
+    /// Entries skipped because they could not be read or stat'ed.
+    bad: u64,
+}
+
+enum Msg {
+    Listing(Listing),
+    /// A worker saw the cancel flag.
+    Cancelled,
+    Panicked(Box<dyn Any + Send>),
+}
+
+/// Folders waiting to be read, shared by the workers.
+struct Queue {
+    /// Used as a stack: depth first keeps it short, and with one worker the folders are read
+    /// in the same order as the old single-threaded scan.
+    pending: Vec<(PathBuf, NodeId)>,
+    stop: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        // Nothing panics while the lock is held, but a poisoned queue is still usable.
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self) {
+        self.lock().stop = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Stops the workers when the coordinator leaves the scope by any path, including a panic in
+/// the progress callback; otherwise idle workers would wait forever and the scope never ends.
+struct StopOnDrop<'a>(&'a Shared);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 /// [`scan`] with the folder reader passed in, so tests can make one folder fail to open.
 fn scan_with(
     root: &Path,
     mut opts: ScanOptions<'_>,
-    mut read_dir: impl FnMut(&Path) -> io::Result<ReadDir>,
+    read_dir: impl Fn(&Path) -> io::Result<ReadDir> + Sync,
 ) -> Result<ScanResult, ScanError> {
     let root = std::path::absolute(root).map_err(ScanError::Io)?;
     if !root.is_dir() {
@@ -97,6 +183,9 @@ fn scan_with(
         .disk_size
         .take()
         .unwrap_or_else(|| make_disk_size_fn(&root));
+    let threads = opts.threads.max(1);
+    let cancel = opts.cancel;
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
 
     let start = Instant::now();
     // None lets the first folder report at once, like Python's `last_report = 0`.
@@ -105,91 +194,124 @@ fn scan_with(
 
     let root_name = root.to_string_lossy();
     let mut tree = Tree::new(&root_name);
-    // An explicit stack instead of recursion: deep trees cannot overflow the thread stack.
-    let mut stack: Vec<(PathBuf, NodeId)> = vec![(root.clone(), Tree::ROOT)];
+    if cancelled() {
+        return Err(ScanError::Cancelled);
+    }
 
-    while let Some((path, id)) = stack.pop() {
-        if opts.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(ScanError::Cancelled);
+    let shared = Shared {
+        queue: Mutex::new(Queue {
+            pending: vec![(root.clone(), Tree::ROOT)],
+            stop: false,
+        }),
+        wake: Condvar::new(),
+    };
+
+    thread::scope(|s| -> Result<(), ScanError> {
+        let _stop = StopOnDrop(&shared);
+        // Bounded, so fast workers cannot pile up listings faster than they are merged.
+        let (tx, rx) = mpsc::sync_channel::<Msg>(threads * 4);
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let (shared, read_dir, disk_size) = (&shared, &read_dir, &disk_size);
+            s.spawn(move || {
+                let work = AssertUnwindSafe(|| worker(shared, read_dir, disk_size, cancel, &tx));
+                if let Err(payload) = panic::catch_unwind(work) {
+                    let _ = tx.send(Msg::Panicked(payload));
+                }
+            });
         }
-        match read_dir(&path) {
-            Err(e) => {
-                tree.get_mut(id).error = Some(strerror(&e).into());
-                errors += 1;
+        // Only workers hold senders now, so `recv` fails if they all exit early.
+        drop(tx);
+
+        // Folders queued or being read. Only the coordinator changes it, so no atomics.
+        let mut outstanding = 1usize;
+        while outstanding > 0 {
+            let msg = rx.recv().map_err(|_| {
+                ScanError::Io(io::Error::other("scan workers stopped unexpectedly"))
+            })?;
+            let listing = match msg {
+                Msg::Listing(l) => l,
+                Msg::Cancelled => return Err(ScanError::Cancelled),
+                Msg::Panicked(payload) => panic::resume_unwind(payload),
+            };
+            if cancelled() {
+                return Err(ScanError::Cancelled);
             }
-            Ok(entries) => {
-                for entry in entries {
-                    // One bad entry should not hide the rest of the folder.
-                    let Ok(entry) = entry else {
-                        errors += 1;
-                        continue;
-                    };
-                    let Ok(kind) = entry.file_type() else {
-                        errors += 1;
-                        continue;
-                    };
-                    let name: Box<str> = entry.file_name().to_string_lossy().into();
-                    // Following links risks loops and counting the same data twice. On
-                    // Windows this also covers junctions (name-surrogate reparse points)
-                    // but not cloud placeholder files.
-                    if kind.is_symlink() {
-                        tree.add_child(
-                            id,
-                            Node {
-                                name,
-                                ..Node::default()
-                            },
-                        );
-                        continue;
+            outstanding -= 1;
+            errors += listing.bad;
+            let id = listing.id;
+            // Children are added only here, after their parent exists, so every child id
+            // is larger than its parent's, which `Tree::rollup` needs.
+            let mut subdirs = Vec::new();
+            match listing.entries {
+                Err(msg) => {
+                    tree.get_mut(id).error = Some(msg.into());
+                    errors += 1;
+                }
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Entry::Link(name) => {
+                                tree.add_child(
+                                    id,
+                                    Node {
+                                        name,
+                                        ..Node::default()
+                                    },
+                                );
+                            }
+                            Entry::Dir(name, path) => {
+                                let child = tree.add_child(
+                                    id,
+                                    Node {
+                                        name,
+                                        is_dir: true,
+                                        ..Node::default()
+                                    },
+                                );
+                                subdirs.push((path, child));
+                                dirs += 1;
+                            }
+                            Entry::File { name, size, disk } => {
+                                tree.add_child(
+                                    id,
+                                    Node {
+                                        name,
+                                        size,
+                                        disk_size: disk,
+                                        files: 1,
+                                        ..Node::default()
+                                    },
+                                );
+                                files += 1;
+                                bytes += size;
+                            }
+                        }
                     }
-                    if kind.is_dir() {
-                        let child = tree.add_child(
-                            id,
-                            Node {
-                                name,
-                                is_dir: true,
-                                ..Node::default()
-                            },
-                        );
-                        stack.push((entry.path(), child));
-                        dirs += 1;
-                        continue;
-                    }
-                    let Ok(meta) = entry.metadata() else {
-                        errors += 1;
-                        continue;
-                    };
-                    let size = meta.len();
-                    tree.add_child(
-                        id,
-                        Node {
-                            name,
-                            size,
-                            disk_size: disk_size(&meta, &entry.path()),
-                            files: 1,
-                            ..Node::default()
-                        },
-                    );
-                    files += 1;
-                    bytes += size;
+                }
+            }
+            if !subdirs.is_empty() {
+                outstanding += subdirs.len();
+                shared.lock().pending.extend(subdirs);
+                shared.wake.notify_all();
+            }
+
+            if let Some(cb) = opts.on_progress.as_mut() {
+                let now = Instant::now();
+                if last_report.is_none_or(|t| now - t >= opts.progress_interval) {
+                    last_report = Some(now);
+                    cb(&Progress {
+                        files,
+                        dirs,
+                        bytes,
+                        errors,
+                        current: listing.path.to_string_lossy().into_owned(),
+                    });
                 }
             }
         }
-
-        if let Some(cb) = opts.on_progress.as_mut() {
-            let now = Instant::now();
-            if last_report.is_none_or(|t| now - t >= opts.progress_interval) {
-                last_report = Some(now);
-                cb(&Progress {
-                    files,
-                    dirs,
-                    bytes,
-                    errors,
-                    current: path.to_string_lossy().into_owned(),
-                });
-            }
-        }
-    }
+        Ok(())
+    })?;
 
     tree.rollup();
     if let Some(cb) = opts.on_progress.as_mut() {
@@ -208,6 +330,94 @@ fn scan_with(
     })
 }
 
+/// Take folders from the queue and send each one's whole listing, until told to stop.
+fn worker(
+    shared: &Shared,
+    read_dir: &(impl Fn(&Path) -> io::Result<ReadDir> + Sync),
+    disk_size: &DiskSizeFn,
+    cancel: Option<&AtomicBool>,
+    tx: &SyncSender<Msg>,
+) {
+    loop {
+        let (path, id) = {
+            let mut q = shared.lock();
+            loop {
+                if q.stop {
+                    return;
+                }
+                if let Some(job) = q.pending.pop() {
+                    break job;
+                }
+                q = shared.wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = tx.send(Msg::Cancelled);
+            return;
+        }
+        let listing = read_folder(path, id, read_dir, disk_size);
+        // The coordinator has gone (cancel or panic): nothing left to do.
+        if tx.send(Msg::Listing(listing)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Read one folder completely. Errors are recorded, never returned.
+fn read_folder(
+    path: PathBuf,
+    id: NodeId,
+    read_dir: &impl Fn(&Path) -> io::Result<ReadDir>,
+    disk_size: &DiskSizeFn,
+) -> Listing {
+    let mut bad = 0;
+    let entries = match read_dir(&path) {
+        Err(e) => Err(strerror(&e)),
+        Ok(rd) => {
+            let mut out = Vec::new();
+            for entry in rd {
+                // One bad entry should not hide the rest of the folder.
+                let Ok(entry) = entry else {
+                    bad += 1;
+                    continue;
+                };
+                let Ok(kind) = entry.file_type() else {
+                    bad += 1;
+                    continue;
+                };
+                let name: Box<str> = entry.file_name().to_string_lossy().into();
+                // Following links risks loops and counting the same data twice. On Windows
+                // this also covers junctions (name-surrogate reparse points) but not cloud
+                // placeholder files.
+                if kind.is_symlink() {
+                    out.push(Entry::Link(name));
+                    continue;
+                }
+                if kind.is_dir() {
+                    out.push(Entry::Dir(name, entry.path()));
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    bad += 1;
+                    continue;
+                };
+                out.push(Entry::File {
+                    name,
+                    size: meta.len(),
+                    disk: disk_size(&meta, &entry.path()),
+                });
+            }
+            Ok(out)
+        }
+    };
+    Listing {
+        id,
+        path,
+        entries,
+        bad,
+    }
+}
+
 /// The OS message without Rust's " (os error N)" suffix, like Python's `strerror`.
 fn strerror(e: &io::Error) -> String {
     let text = e.to_string();
@@ -223,14 +433,21 @@ fn strerror(e: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export_html::render_html;
     use crate::testutil::{fixed_cluster, make_disk_tree};
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
 
-    fn fixed() -> ScanOptions<'static> {
+    /// Thread counts the behaviour tests run with: the old one-folder-at-a-time order, and
+    /// several folders at once.
+    const THREADS: [usize; 2] = [1, 4];
+
+    fn fixed(threads: usize) -> ScanOptions<'static> {
         ScanOptions {
             disk_size: Some(Box::new(|m: &fs::Metadata, _: &Path| {
                 fixed_cluster(m.len())
             })),
+            threads,
             ..ScanOptions::default()
         }
     }
@@ -244,32 +461,79 @@ mod tests {
             .unwrap_or_else(|| panic!("no child {name}"))
     }
 
+    /// Reader that fails for `blocked` and reads every other folder normally.
+    fn blocking(blocked: PathBuf) -> impl Fn(&Path) -> io::Result<ReadDir> + Sync {
+        move |p| {
+            if p == blocked {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Access is denied",
+                ))
+            } else {
+                fs::read_dir(p)
+            }
+        }
+    }
+
+    /// Run `f` on a thread and fail the test if it takes longer than `secs`, so a hang shows
+    /// as a failure instead of a stuck test run.
+    fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
+        });
+        match rx.recv_timeout(Duration::from_secs(secs)) {
+            Ok(Ok(v)) => v,
+            Ok(Err(payload)) => panic::resume_unwind(payload),
+            Err(_) => panic!("did not finish within {secs}s"),
+        }
+    }
+
     #[test]
     fn totals() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let result = scan(&root, fixed()).unwrap();
-        let r = result.tree.get(Tree::ROOT);
-        assert_eq!(r.size, 3000 + 100 + 100 + 500);
-        assert_eq!(r.files, 13);
-        assert_eq!(r.dirs, 3);
-        // Every non-empty file takes one 4 KB cluster.
-        assert_eq!(r.disk_size, 13 * 4096);
-        assert_eq!(result.errors, 0);
+        for threads in THREADS {
+            let result = scan(&root, fixed(threads)).unwrap();
+            let r = result.tree.get(Tree::ROOT);
+            assert_eq!(r.size, 3000 + 100 + 100 + 500);
+            assert_eq!(r.files, 13);
+            assert_eq!(r.dirs, 3);
+            // Every non-empty file takes one 4 KB cluster.
+            assert_eq!(r.disk_size, 13 * 4096);
+            assert_eq!(result.errors, 0);
+        }
+    }
+
+    #[test]
+    fn zero_threads_means_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_disk_tree(tmp.path());
+        let result = scan(&root, fixed(0)).unwrap();
+        assert_eq!(result.tree.get(Tree::ROOT).files, 13);
+    }
+
+    #[test]
+    fn default_threads_is_capped() {
+        let n = ScanOptions::default().threads;
+        assert!((1..=MAX_DEFAULT_THREADS).contains(&n), "{n}");
+        assert_eq!(n, default_threads());
     }
 
     #[test]
     fn node_path() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let tree = scan(&root, fixed()).unwrap().tree;
-        let big = child(&tree, Tree::ROOT, "big");
-        let a = child(&tree, big, "a.bin");
-        let expected = std::path::absolute(&root)
-            .unwrap()
-            .join("big")
-            .join("a.bin");
-        assert_eq!(tree.path(a), expected);
+        for threads in THREADS {
+            let tree = scan(&root, fixed(threads)).unwrap().tree;
+            let big = child(&tree, Tree::ROOT, "big");
+            let a = child(&tree, big, "a.bin");
+            let expected = std::path::absolute(&root)
+                .unwrap()
+                .join("big")
+                .join("a.bin");
+            assert_eq!(tree.path(a), expected);
+        }
     }
 
     #[test]
@@ -286,11 +550,13 @@ mod tests {
             eprintln!("skipped: cannot create a symlink here");
             return;
         }
-        let tree = scan(&root, fixed()).unwrap().tree;
-        let n = tree.get(child(&tree, Tree::ROOT, "loop"));
-        assert!(!n.is_dir);
-        assert_eq!((n.size, n.disk_size, n.files), (0, 0, 0));
-        assert_eq!(tree.get(Tree::ROOT).files, 13);
+        for threads in THREADS {
+            let tree = scan(&root, fixed(threads)).unwrap().tree;
+            let n = tree.get(child(&tree, Tree::ROOT, "loop"));
+            assert!(!n.is_dir);
+            assert_eq!((n.size, n.disk_size, n.files), (0, 0, 0));
+            assert_eq!(tree.get(Tree::ROOT).files, 13);
+        }
     }
 
     #[cfg(windows)]
@@ -317,14 +583,16 @@ mod tests {
                 .is_symlink()
         );
 
-        let tree = scan(&root, fixed()).unwrap().tree;
-        let id = child(&tree, Tree::ROOT, "junc");
-        let n = tree.get(id);
-        assert!(!n.is_dir);
-        assert!(n.children.is_empty());
-        assert_eq!((n.size, n.disk_size, n.files), (0, 0, 0));
-        let r = tree.get(Tree::ROOT);
-        assert_eq!((r.files, r.dirs, r.size), (13, 3, 3700));
+        for threads in THREADS {
+            let tree = scan(&root, fixed(threads)).unwrap().tree;
+            let id = child(&tree, Tree::ROOT, "junc");
+            let n = tree.get(id);
+            assert!(!n.is_dir);
+            assert!(n.children.is_empty());
+            assert_eq!((n.size, n.disk_size, n.files), (0, 0, 0));
+            let r = tree.get(Tree::ROOT);
+            assert_eq!((r.files, r.dirs, r.size), (13, 3, 3700));
+        }
     }
 
     #[test]
@@ -332,22 +600,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
         let blocked = std::path::absolute(&root).unwrap().join("big");
-        let result = scan_with(&root, fixed(), |p| {
-            if p == blocked {
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Access is denied",
-                ))
-            } else {
-                fs::read_dir(p)
-            }
-        })
-        .unwrap();
-        let tree = &result.tree;
-        let big = tree.get(child(tree, Tree::ROOT, "big"));
-        assert_eq!(big.error.as_deref(), Some("Access is denied"));
-        assert_eq!(result.errors, 1);
-        assert_eq!(tree.get(Tree::ROOT).files, 11);
+        for threads in THREADS {
+            let result = scan_with(&root, fixed(threads), blocking(blocked.clone())).unwrap();
+            let tree = &result.tree;
+            let big = tree.get(child(tree, Tree::ROOT, "big"));
+            assert_eq!(big.error.as_deref(), Some("Access is denied"));
+            assert_eq!(result.errors, 1);
+            assert_eq!(tree.get(Tree::ROOT).files, 11);
+        }
     }
 
     #[test]
@@ -363,18 +623,73 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
         let flag = AtomicBool::new(true);
-        let opts = ScanOptions {
-            cancel: Some(&flag),
-            ..fixed()
-        };
-        assert!(matches!(scan(&root, opts), Err(ScanError::Cancelled)));
+        for threads in [1, 4, 8] {
+            let opts = ScanOptions {
+                cancel: Some(&flag),
+                ..fixed(threads)
+            };
+            assert!(matches!(scan(&root, opts), Err(ScanError::Cancelled)));
+        }
+    }
+
+    #[test]
+    fn cancel_mid_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_big_tree(tmp.path());
+        for threads in [1, 4, 8] {
+            let root = root.clone();
+            let calls = within(30, move || {
+                let flag = AtomicBool::new(false);
+                let calls = RefCell::new(0u32);
+                let opts = ScanOptions {
+                    cancel: Some(&flag),
+                    progress_interval: Duration::ZERO,
+                    // Set the flag from inside the scan, after a few folders are merged.
+                    on_progress: Some(Box::new(|_: &Progress| {
+                        *calls.borrow_mut() += 1;
+                        if *calls.borrow() == 5 {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                    })),
+                    ..fixed(threads)
+                };
+                let r = scan(&root, opts);
+                assert!(matches!(r, Err(ScanError::Cancelled)), "threads={threads}");
+                calls.into_inner()
+            });
+            // Stopped at the first check after the flag; no final snapshot.
+            assert_eq!(calls, 5, "threads={threads}");
+        }
+    }
+
+    #[test]
+    fn worker_panic_is_raised_not_hung() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_big_tree(tmp.path());
+        for threads in [1, 4] {
+            let root = root.clone();
+            let caught = within(30, move || {
+                let opts = ScanOptions {
+                    disk_size: Some(Box::new(|m: &fs::Metadata, p: &Path| {
+                        if p.ends_with("d3/d2/f1.dat") {
+                            panic!("disk size failed");
+                        }
+                        fixed_cluster(m.len())
+                    })),
+                    threads,
+                    ..ScanOptions::default()
+                };
+                panic::catch_unwind(AssertUnwindSafe(|| scan(&root, opts))).unwrap_err()
+            });
+            assert_eq!(caught.downcast_ref::<&str>(), Some(&"disk size failed"));
+        }
     }
 
     #[test]
     fn not_a_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let err = scan(&root.join("top.dat"), fixed()).unwrap_err();
+        let err = scan(&root.join("top.dat"), fixed(4)).unwrap_err();
         assert!(matches!(err, ScanError::NotADirectory(_)));
     }
 
@@ -392,36 +707,149 @@ mod tests {
     fn progress_ends_with_final_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let seen = RefCell::new(Vec::new());
-        let opts = ScanOptions {
-            on_progress: Some(Box::new(|p: &Progress| seen.borrow_mut().push(p.clone()))),
-            progress_interval: Duration::ZERO,
-            ..fixed()
-        };
-        let result = scan(&root, opts).unwrap();
-        let seen = seen.into_inner();
-        // One per folder (4) with a zero interval, plus the final one.
-        assert_eq!(seen.len(), 5);
-        let last = seen.last().unwrap();
-        assert_eq!(
-            (last.files, last.dirs, last.bytes, last.errors),
-            (13, 3, 3700, 0)
-        );
-        assert_eq!(last.current, &*result.tree.get(Tree::ROOT).name);
+        for threads in THREADS {
+            let seen = RefCell::new(Vec::new());
+            let opts = ScanOptions {
+                on_progress: Some(Box::new(|p: &Progress| seen.borrow_mut().push(p.clone()))),
+                progress_interval: Duration::ZERO,
+                ..fixed(threads)
+            };
+            let result = scan(&root, opts).unwrap();
+            let seen = seen.into_inner();
+            // One per folder (4) with a zero interval, plus the final one.
+            assert_eq!(seen.len(), 5);
+            let last = seen.last().unwrap();
+            assert_eq!(
+                (last.files, last.dirs, last.bytes, last.errors),
+                (13, 3, 3700, 0)
+            );
+            assert_eq!(last.current, &*result.tree.get(Tree::ROOT).name);
+        }
     }
 
     #[test]
     fn progress_is_throttled() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let mut calls = 0;
-        let opts = ScanOptions {
-            on_progress: Some(Box::new(|_: &Progress| calls += 1)),
-            progress_interval: Duration::from_secs(3600),
-            ..fixed()
-        };
-        scan(&root, opts).unwrap();
-        // The first folder reports at once; the rest fall inside the interval; then the final.
-        assert_eq!(calls, 2);
+        for threads in THREADS {
+            let mut calls = 0;
+            let opts = ScanOptions {
+                on_progress: Some(Box::new(|_: &Progress| calls += 1)),
+                progress_interval: Duration::from_secs(3600),
+                ..fixed(threads)
+            };
+            scan(&root, opts).unwrap();
+            // The first folder reports at once; the rest fall inside the interval; then the final.
+            assert_eq!(calls, 2);
+        }
+    }
+
+    // ---- one thread and many threads give the same result ---------------------
+
+    /// Write a tree of 8 + 8*8 + 8*8*6 = 456 folders under `parent/big`, 3 levels deep, with
+    /// 0..=5 files of varied sizes (some empty) in each, plus one empty folder.
+    fn make_big_tree(parent: &Path) -> PathBuf {
+        let root = parent.join("big");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("empty")).unwrap();
+        let mut seed = 0usize;
+        let mut level = vec![root.clone()];
+        for (depth, fanout) in [8, 8, 6].into_iter().enumerate() {
+            let mut next = Vec::new();
+            for dir in &level {
+                for d in 0..fanout {
+                    let sub = dir.join(format!("d{d}"));
+                    fs::create_dir(&sub).unwrap();
+                    seed += 1;
+                    for f in 0..seed % 6 {
+                        let len = (seed * 7919 + f * 104_729 + depth * 31) % 20_000;
+                        fs::write(sub.join(format!("f{f}.dat")), vec![b'x'; len]).unwrap();
+                    }
+                    next.push(sub);
+                }
+            }
+            level = next;
+        }
+        root
+    }
+
+    /// Per path: is_dir, size, disk_size, files, dirs, error, and child names in tree order.
+    type Facts = (bool, u64, u64, u64, u64, Option<Box<str>>, Vec<Box<str>>);
+
+    fn facts(tree: &Tree) -> BTreeMap<PathBuf, Facts> {
+        (0..tree.len() as NodeId)
+            .map(|id| {
+                let n = tree.get(id);
+                let kids = n
+                    .children
+                    .iter()
+                    .map(|&c| tree.get(c).name.clone())
+                    .collect();
+                let f = (
+                    n.is_dir,
+                    n.size,
+                    n.disk_size,
+                    n.files,
+                    n.dirs,
+                    n.error.clone(),
+                    kids,
+                );
+                (tree.path(id), f)
+            })
+            .collect()
+    }
+
+    /// The report with the parts that differ between runs (time stamp, scan time) fixed.
+    fn report(mut result: ScanResult) -> String {
+        result.elapsed = Duration::from_secs(1);
+        let html = render_html(&result, 100_000);
+        let i = html.find("\"generated\":\"").expect("generated field") + 13;
+        let len = "YYYY-MM-DDTHH:MM:SS".len();
+        format!("{}{}{}", &html[..i], "X".repeat(len), &html[i + len..])
+    }
+
+    #[test]
+    fn threads_give_identical_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_big_tree(tmp.path());
+        let blocked = std::path::absolute(&root).unwrap().join("d2").join("d5");
+        let run = |threads| scan_with(&root, fixed(threads), blocking(blocked.clone())).unwrap();
+
+        let one = run(1);
+        let r = one.tree.get(Tree::ROOT);
+        // 457 folders minus the 6 inside the blocked one.
+        assert_eq!(r.dirs, 457 - 6);
+        assert!(r.files > 1000, "{}", r.files);
+        assert_eq!(one.errors, 1);
+        let one_facts = facts(&one.tree);
+        assert_eq!(one_facts[&blocked].5.as_deref(), Some("Access is denied"));
+        let one_report = report(one.clone());
+
+        for threads in [4, 8] {
+            // Repeat: a scheduling-dependent bug may not show on every run.
+            for _ in 0..3 {
+                let many = run(threads);
+                assert_eq!(many.errors, one.errors);
+                assert_eq!(many.tree.len(), one.tree.len());
+                assert!(
+                    facts(&many.tree) == one_facts,
+                    "threads={threads}: trees differ"
+                );
+                assert!(
+                    report(many) == one_report,
+                    "threads={threads}: reports differ"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn many_threads_keep_child_ids_above_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_big_tree(tmp.path());
+        let tree = scan(&root, fixed(8)).unwrap().tree;
+        for id in 1..tree.len() as NodeId {
+            assert!(tree.get(id).parent.unwrap() < id);
+        }
     }
 }

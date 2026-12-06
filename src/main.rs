@@ -9,7 +9,7 @@ use clap::Parser;
 
 use rdirstat::export_html::{DEFAULT_MAX_NODES, export_html};
 use rdirstat::model::{Tree, format_count, format_size};
-use rdirstat::scanner::{Progress, ScanOptions, scan};
+use rdirstat::scanner::{Progress, ScanOptions, default_threads, scan};
 
 /// Browse disk usage by size on disk, apparent size, or file count.
 #[derive(Parser)]
@@ -30,9 +30,20 @@ struct Args {
     /// Where the TUI writes SVG/HTML exports (default: current folder).
     #[arg(long)]
     out_dir: Option<PathBuf>,
+
+    /// Folders read at the same time (default: CPU count, at most 8). Use 1 on a spinning disk.
+    #[arg(long, value_name = "N", value_parser = parse_threads)]
+    threads: Option<usize>,
 }
 
 fn parse_max_nodes(s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err("must be a whole number of at least 1".into()),
+    }
+}
+
+fn parse_threads(s: &str) -> Result<usize, String> {
     match s.parse::<usize>() {
         Ok(n) if n >= 1 => Ok(n),
         _ => Err("must be a whole number of at least 1".into()),
@@ -49,13 +60,14 @@ fn main() -> ExitCode {
     if !args.path.is_dir() {
         return fail(format_args!("not a folder: {}", args.path.display()));
     }
+    let threads = args.threads.unwrap_or_else(default_threads);
     let root = match std::path::absolute(&args.path) {
         Ok(p) => p,
         Err(e) => return fail(format_args!("{}: {e}", args.path.display())),
     };
 
     if let Some(out) = args.export {
-        return headless_export(&root, &out, args.max_nodes);
+        return headless_export(&root, &out, args.max_nodes, threads);
     }
 
     let out_dir = match args.out_dir {
@@ -68,7 +80,7 @@ fn main() -> ExitCode {
             Err(e) => return fail(format_args!("cannot read the current folder: {e}")),
         },
     };
-    match rdirstat::tui::run(root, out_dir) {
+    match rdirstat::tui::run(root, out_dir, threads) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(msg)) => {
             eprintln!("{msg}");
@@ -81,7 +93,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn headless_export(root: &Path, out: &Path, max_nodes: usize) -> ExitCode {
+fn headless_export(root: &Path, out: &Path, max_nodes: usize, threads: usize) -> ExitCode {
     let opts = ScanOptions {
         on_progress: Some(Box::new(|p: &Progress| {
             eprint!(
@@ -92,6 +104,7 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize) -> ExitCode {
             let _ = std::io::stderr().flush();
         })),
         progress_interval: Duration::from_millis(500),
+        threads,
         ..ScanOptions::default()
     };
     let result = match scan(root, opts) {
@@ -123,4 +136,23 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize) -> ExitCode {
     );
     println!("Wrote {}", written.display());
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threads_option() {
+        let args = Args::try_parse_from(["rdirstat", "--threads", "3"]).unwrap();
+        assert_eq!(args.threads, Some(3));
+        assert_eq!(Args::try_parse_from(["rdirstat"]).unwrap().threads, None);
+        for bad in ["0", "-1", "two"] {
+            // The `=` form, so clap does not read "-1" as a flag.
+            let err = Args::try_parse_from(["rdirstat".to_owned(), format!("--threads={bad}")])
+                .err()
+                .unwrap_or_else(|| panic!("--threads {bad} was accepted"));
+            assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{bad}");
+        }
+    }
 }

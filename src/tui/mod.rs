@@ -16,12 +16,13 @@ use app::App;
 const POLL: Duration = Duration::from_millis(50);
 
 /// Run the TUI: scan `root` (made absolute by the caller), let the user browse.
-/// Exports (`s`, `e`) go to `out_dir`.
+/// Exports (`s`, `e`) go to `out_dir`. Scans and rescans read `threads` folders at a time.
 ///
 /// Returns a message to print on stderr after the terminal is restored, if any
 /// (for example "Scan cancelled." or "Cannot scan X: ...").
-pub fn run(root: PathBuf, out_dir: PathBuf) -> std::io::Result<Option<String>> {
+pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<Option<String>> {
     let mut app = App::new(root, out_dir);
+    app.threads = threads;
     // try_init also installs a panic hook that restores the terminal before the panic message.
     let mut terminal = match ratatui::try_init() {
         Ok(t) => t,

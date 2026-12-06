@@ -32,7 +32,11 @@ rdirstat C:\                  # scan a drive
 rdirstat ~/projects --out-dir ~/reports      # where s / e exports go
 rdirstat D:\data --export data.html          # no TUI: scan and write the HTML report
 rdirstat D:\data --export data.html --max-nodes 200000
+rdirstat E:\ --threads 1                     # read one folder at a time (spinning disk)
 ```
+
+`--threads N` sets how many folders are read at the same time. The default is the CPU count,
+at most 8. The result is the same for every value; only the speed changes.
 
 | Key | Action |
 |---|---|
@@ -76,7 +80,11 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
 - Hard links are counted once per link, so a file with 3 links counts 3 times.
 - Folders that cannot be read show in red with `!`; their totals are partial. Run elevated for
   full system-drive totals.
-- The scan reads one folder at a time; Esc takes effect between folders.
+- The scan reads several folders at the same time (`--threads`). Each folder is read whole by
+  one thread, so the order of entries in a folder is the OS order. Esc takes effect between
+  folders.
+- On a spinning hard disk (HDD), parallel reads make the disk head seek back and forth, so
+  `--threads 1` may be faster there. SSDs and the OS file cache gain the most from more threads.
 
 ## Develop
 
