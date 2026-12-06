@@ -117,6 +117,8 @@ pub struct App {
     pub scanner: ScanFn,
     pub exporter: ExportFn,
     pub opener: OpenFn,
+    /// Folders the scanner reads at the same time; passed to every scan and rescan.
+    pub threads: usize,
 
     result: Option<Arc<ScanResult>>,
     current: NodeId,
@@ -158,6 +160,7 @@ impl App {
             scanner: Arc::new(scanner::scan),
             exporter: Arc::new(export_html::export_html),
             opener: Arc::new(open::open_file),
+            threads: scanner::default_threads(),
             result: None,
             current: Tree::ROOT,
             rows: Vec::new(),
@@ -433,11 +436,12 @@ impl App {
             started: Instant::now(),
             cancelling: false,
         });
-        let (cancel, scanner, root, tx) = (
+        let (cancel, scanner, root, tx, threads) = (
             Arc::clone(&self.cancel),
             Arc::clone(&self.scanner),
             self.root.clone(),
             self.tx.clone(),
+            self.threads,
         );
         thread::spawn(move || {
             let progress_tx = tx.clone();
@@ -447,6 +451,7 @@ impl App {
                         let _ = progress_tx.send(Msg::Progress(generation, p.clone()));
                     })),
                     cancel: Some(&cancel),
+                    threads,
                     ..ScanOptions::default()
                 };
                 scanner(&root, opts)
@@ -784,6 +789,24 @@ mod tests {
         wait_scan(&mut app);
         assert_eq!(app.row_count(), 4);
         assert!(!app.should_quit());
+    }
+
+    #[test]
+    fn scan_and_rescan_pass_thread_count() {
+        let out = tempfile::tempdir().unwrap();
+        let mut app = App::new(PathBuf::from("/data/root"), out.path().to_path_buf());
+        app.threads = 3;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        app.scanner = scan_fn(move |_, opts| {
+            log.lock().unwrap().push(opts.threads);
+            Ok(sample_tree())
+        });
+        app.start_scan();
+        wait_scan(&mut app);
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert_eq!(*seen.lock().unwrap(), [3, 3]);
     }
 
     #[test]
