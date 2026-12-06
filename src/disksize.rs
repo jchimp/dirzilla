@@ -47,7 +47,7 @@ mod win {
     use std::os::windows::fs::MetadataExt;
     use std::path::Path;
 
-    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
         FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SPARSE_FILE, GetCompressedFileSizeW,
@@ -126,6 +126,9 @@ mod win {
     fn compressed_size(path: &Path) -> Option<u64> {
         let path = wide(path.as_os_str());
         let mut high = 0u32;
+        // A stale error code would make a valid 0xFFFFFFFF low word look like a failure.
+        // SAFETY: SetLastError has no preconditions.
+        unsafe { SetLastError(0) };
         // SAFETY: `path` is NUL-terminated and outlives the call; `high` is a live local.
         let low = unsafe { GetCompressedFileSizeW(path.as_ptr(), &mut high) };
         // INVALID_FILE_SIZE is also a valid low word, so only the error code tells failure apart.
