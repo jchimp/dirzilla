@@ -1,6 +1,19 @@
 //! ratatui terminal UI: ncdu-style drill-down, one folder level at a time.
 
+pub mod app;
+pub mod svg;
+pub mod ui;
+
 use std::path::PathBuf;
+use std::time::Duration;
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event};
+
+use app::App;
+
+/// How long to wait for a key before redrawing; also sets the spinner and progress refresh rate.
+const POLL: Duration = Duration::from_millis(50);
 
 /// Run the TUI: scan `root` (made absolute by the caller), let the user browse.
 /// Exports (`s`, `e`) go to `out_dir`.
@@ -8,6 +21,37 @@ use std::path::PathBuf;
 /// Returns a message to print on stderr after the terminal is restored, if any
 /// (for example "Scan cancelled." or "Cannot scan X: ...").
 pub fn run(root: PathBuf, out_dir: PathBuf) -> std::io::Result<Option<String>> {
-    let _ = (root, out_dir);
-    todo!("agent C: tui")
+    let mut app = App::new(root, out_dir);
+    // try_init also installs a panic hook that restores the terminal before the panic message.
+    let mut terminal = match ratatui::try_init() {
+        Ok(t) => t,
+        Err(e) => {
+            // Raw mode may already be on when entering the alternate screen fails.
+            ratatui::restore();
+            return Err(e);
+        }
+    };
+    app.start_scan();
+    let outcome = event_loop(&mut terminal, &mut app);
+    ratatui::restore();
+    // Stops a scan that is still running; harmless when it is done.
+    app.request_quit();
+    app.wait_exports();
+    outcome.map(|()| app.take_exit_message())
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+    loop {
+        app.pump();
+        if app.should_quit() {
+            return Ok(());
+        }
+        terminal.draw(|f| ui::draw(f, app))?;
+        if event::poll(POLL)? {
+            // Resize needs nothing: the next draw uses the new size.
+            if let Event::Key(key) = event::read()? {
+                app.handle_key(key);
+            }
+        }
+    }
 }
