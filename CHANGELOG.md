@@ -1,0 +1,22 @@
+# Changelog
+
+Notes for each release. `scripts/release.ps1` uses the newest version section as the GitHub
+release notes. Add new notes under `## Unreleased`.
+
+## Unreleased
+
+## 0.1.0 (2026-12-06)
+
+First release. A Rust port of the Python `dirstat` tool.
+
+- Terminal UI that lists folders and files largest first. Press `m` to change the measure: size
+  on disk, apparent size, or file count.
+- Size on disk on Windows uses the cluster size, and asks the OS for compressed and sparse files.
+  Cloud placeholders count as 0.
+- `s` saves an SVG screenshot of the current view.
+- `e`, or `--export FILE.html`, writes a self-contained HTML report with a treemap and a tree
+  table. `--max-nodes` limits its size.
+- `--threads N` scans several folders at the same time.
+- Symlinks and junctions are listed with size 0 and never followed.
+- `install.cmd` in the release zip installs `rdirstat.exe` for the current user and adds it to
+  PATH.
