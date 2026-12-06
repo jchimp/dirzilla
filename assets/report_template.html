@@ -132,15 +132,26 @@ const ROW_LIMIT = 500;     // table rows per folder before "N more"
 const GAP = 1;             // px gutter on each side of a treemap tile
 
 let nextId = 0;
-function build(a, parent) {
-  const n = {
-    id: nextId++, name: a[0], disk: a[1], app: a[2], files: a[3], dirs: a[4], kind: a[5],
-    parent, children: null,
-  };
-  if (a[6]) n.children = a[6].map(c => build(c, n));
-  return n;
+// An explicit stack, not recursion: a folder chain a few thousand levels deep would overflow
+// the browser's call stack. Ids still come out in pre-order, children in array order.
+function build(rootArr) {
+  let root = null;
+  const stack = [[rootArr, null]];
+  while (stack.length) {
+    const [a, parent] = stack.pop();
+    const n = {
+      id: nextId++, name: a[0], disk: a[1], app: a[2], files: a[3], dirs: a[4], kind: a[5],
+      parent, children: null,
+    };
+    if (parent) parent.children.push(n); else root = n;
+    if (a[6]) {
+      n.children = [];
+      for (let i = a[6].length - 1; i >= 0; i--) stack.push([a[6][i], n]);
+    }
+  }
+  return root;
 }
-const ROOT = build(DATA.root, null);
+const ROOT = build(DATA.root);
 let metric = "disk";
 let focus = ROOT;
 const expanded = new Set([ROOT.id]);
