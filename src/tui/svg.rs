@@ -201,37 +201,65 @@ pub fn buffer_to_svg(buf: &Buffer) -> String {
         }
     }
 
-    svg.push_str("<g xml:space=\"preserve\">\n");
+    // Browsers ignore xml:space and collapse runs of spaces; textLength then stretches the
+    // remaining glyphs over the whole run. So text is written one word at a time, each pinned
+    // to its own grid column, with no spaces left to collapse. white-space:pre is a fallback.
+    svg.push_str("<g style=\"white-space:pre\">\n");
     for y in 0..h {
         let cells = row(y);
         let mut x = 0;
         while x < cells.len() {
             let style = TextStyle::of(&cells[x]);
-            let start = x;
-            let mut text = String::new();
-            while x < cells.len() && TextStyle::of(&cells[x]) == style {
-                // Cells hidden behind a wide character still take up grid space.
-                if cells[x].diff_option != CellDiffOption::Skip {
-                    text.push_str(cells[x].symbol());
-                }
-                x += 1;
-            }
-            if text.trim().is_empty() && !style.shows_blank() {
+            let run_end = cells[x..]
+                .iter()
+                .position(|c| TextStyle::of(c) != style)
+                .map_or(cells.len(), |n| x + n);
+            if style.shows_blank() {
+                // The underline or strike must cover the spaces too, so keep the run whole,
+                // with no-break spaces that a browser cannot collapse.
+                let text = run_text(&cells[x..run_end]).replace(' ', "\u{a0}");
+                push_text(&mut svg, x, run_end, y, &style, &text);
+                x = run_end;
                 continue;
             }
-            let _ = writeln!(
-                svg,
-                r#"<text x="{}" y="{}" textLength="{}" lengthAdjust="spacingAndGlyphs"{}>{}</text>"#,
-                start as u32 * CELL_W,
-                y * CELL_H + BASELINE,
-                (x - start) as u32 * CELL_W,
-                style.attrs(),
-                escape_xml(&text),
-            );
+            while x < run_end {
+                if cells[x].symbol() == " " {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < run_end && cells[x].symbol() != " " {
+                    x += 1;
+                }
+                push_text(&mut svg, start, x, y, &style, &run_text(&cells[start..x]));
+            }
         }
     }
     svg.push_str("</g>\n</svg>\n");
     svg
+}
+
+/// Text of a run of cells. Cells hidden behind a wide character still take up grid space.
+fn run_text(cells: &[Cell]) -> String {
+    cells
+        .iter()
+        .filter(|c| c.diff_option != CellDiffOption::Skip)
+        .map(Cell::symbol)
+        .collect()
+}
+
+/// One `<text>` covering cells `start..end` of row `y`. `textLength` pins it to the grid even
+/// when a glyph comes from a fallback font with a different width.
+fn push_text(svg: &mut String, start: usize, end: usize, y: u32, style: &TextStyle, text: &str) {
+    let _ = writeln!(
+        svg,
+        r#"<text x="{}" y="{}" textLength="{}" lengthAdjust="spacingAndGlyphs"{}>{}</text>"#,
+        start as u32 * CELL_W,
+        y * CELL_H + BASELINE,
+        (end - start) as u32 * CELL_W,
+        style.attrs(),
+        escape_xml(text),
+    );
 }
 
 #[cfg(test)]
@@ -270,9 +298,36 @@ mod tests {
         assert!(svg.contains("&lt;a&amp;b&gt;"));
         assert!(svg.contains(r##"fill="#3a96dd" font-weight="bold""##));
         assert!(svg.contains(r##"y="18" width="18" height="18" fill="#090909""##));
-        assert!(svg.contains(r#"xml:space="preserve""#));
         // Blank default cells produce no text elements.
         assert_eq!(svg.matches("<text").count(), 1);
+    }
+
+    #[test]
+    fn words_are_pinned_to_their_columns() {
+        // Browsers collapse runs of spaces, which smeared whole rows; no text element may
+        // contain a space, and each word must start at its own column.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        buf.set_string(0, 0, "ab    cd · █▍", Style::new().fg(Color::Cyan));
+        let svg = buffer_to_svg(&buf);
+        for (text, x) in [("ab", 0), ("cd", 54), ("·", 81), ("█▍", 99)] {
+            assert!(
+                svg.contains(&format!(
+                    r#"x="{x}" y="14" textLength="{}""#,
+                    text.chars().count() * 9
+                )),
+                "{text} at {x}"
+            );
+            assert!(svg.contains(&format!(">{text}</text>")));
+        }
+        assert_eq!(svg.matches("<text").count(), 4);
+    }
+
+    #[test]
+    fn underline_keeps_spaces_as_no_break() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
+        buf.set_string(0, 0, "a  b", Style::new().underlined());
+        let svg = buffer_to_svg(&buf);
+        assert!(svg.contains(">a\u{a0}\u{a0}b</text>"));
     }
 
     #[test]
