@@ -1,6 +1,15 @@
+# Notes
+docs/private/
+*.local.md
+
+# Secrets
+.env
+
+# Build
 /target/
 rdirstat-*.html
 rdirstat-*.svg
+
 # release.ps1 output: dist/ holds staged binaries, release/ holds the zips.
 /dist/
 /release/
