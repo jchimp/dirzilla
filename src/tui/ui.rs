@@ -424,6 +424,7 @@ fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rec
         ),
     });
     let key_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
+    lines.push(Line::default());
     lines.push(Line::from(vec![
         Span::styled(key, key_style),
         Span::raw(format!(" {action}    ")),
@@ -522,7 +523,8 @@ fn draw_selection_modal(frame: &mut Frame, app: &App, cursor: usize, area: Rect)
 
 fn draw_scan_modal(frame: &mut Frame, view: &super::app::ScanView, area: Rect) {
     let width = (area.width * 4 / 5).min(100).max(area.width.min(30));
-    let height = 9.min(area.height);
+    // Six text lines plus border and padding.
+    let height = 10.min(area.height);
     let rect = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -570,6 +572,7 @@ fn draw_scan_modal(frame: &mut Frame, view: &super::app::ScanView, area: Rect) {
         ]),
         Line::from(stats),
         Line::styled(truncate(current, inner), muted),
+        Line::default(),
         Line::styled("Esc to cancel", muted.add_modifier(Modifier::DIM)),
     ]);
     frame.render_widget(Clear, rect);
@@ -738,7 +741,12 @@ mod tests {
         assert!(text.contains("Scanning /data/root"));
         assert!(text.contains("1,234 files · 5 folders · 2.0 KB · 0 unreadable"));
         assert!(text.contains("x…"));
-        assert!(text.contains("Esc to cancel"));
+        let rows: Vec<&str> = text.lines().collect();
+        let esc = rows
+            .iter()
+            .position(|l| l.contains("Esc to cancel"))
+            .unwrap();
+        assert_eq!(rows[esc - 1].trim_matches(|c| c == ' ' || c == '│'), "");
         assert!(text.contains('╭'));
     }
 
@@ -777,6 +785,12 @@ mod tests {
         let rows: Vec<&str> = text.lines().collect();
         let size = rows.iter().position(|l| l.contains("on disk · ")).unwrap();
         assert_eq!(rows[size - 1].trim_matches(|c| c == ' ' || c == '│'), "");
+        // And one before the key line.
+        let keys = rows
+            .iter()
+            .position(|l| l.contains("any other key"))
+            .unwrap();
+        assert_eq!(rows[keys - 1].trim_matches(|c| c == ' ' || c == '│'), "");
     }
 
     #[test]
