@@ -141,6 +141,47 @@ impl Tree {
         }
     }
 
+    /// Take `id` and everything below it out of the tree, and subtract its totals from every
+    /// folder above it. Returns false, and changes nothing, for the root or a node already
+    /// removed.
+    ///
+    /// The nodes stay in the `Vec` but nothing points at them any more. Removing them would
+    /// shift every later id.
+    pub fn remove(&mut self, id: NodeId) -> bool {
+        let Some(parent) = self.get(id).parent else {
+            return false;
+        };
+        let Some(pos) = self.get(parent).children.iter().position(|&c| c == id) else {
+            return false;
+        };
+        self.get_mut(parent).children.remove(pos);
+        let n = self.get(id);
+        let (size, disk, files) = (n.size, n.disk_size, n.files);
+        let dirs = if n.is_dir { 1 + n.dirs } else { 0 };
+        let mut cur = Some(parent);
+        while let Some(i) = cur {
+            let a = self.get_mut(i);
+            a.size -= size;
+            a.disk_size -= disk;
+            a.files -= files;
+            a.dirs -= dirs;
+            cur = a.parent;
+        }
+        true
+    }
+
+    /// True when `id` is `ancestor` or lies below it.
+    pub fn is_within(&self, id: NodeId, ancestor: NodeId) -> bool {
+        let mut cur = Some(id);
+        while let Some(i) = cur {
+            if i == ancestor {
+                return true;
+            }
+            cur = self.get(i).parent;
+        }
+        false
+    }
+
     /// Full path, built from the parent chain.
     pub fn path(&self, id: NodeId) -> PathBuf {
         let mut parts = Vec::new();
@@ -261,6 +302,41 @@ mod tests {
         assert_eq!(names(Metric::Disk)[0], "many");
         // Ties fall back to name: 'empty' (0) sorts after everything else.
         assert_eq!(names(Metric::Disk).last().unwrap(), "empty");
+    }
+
+    #[test]
+    fn remove_file_updates_ancestors() {
+        let mut tree = sample_tree().tree;
+        let big = tree.find_child_dir(Tree::ROOT, "big").unwrap();
+        let a = tree.get(big).children[0];
+        assert!(tree.remove(a));
+        assert_eq!(tree.get(big).children.len(), 1);
+        assert_eq!(tree.get(big).size, 100);
+        assert_eq!(tree.get(big).files, 1);
+        let root = tree.get(Tree::ROOT);
+        assert_eq!(root.size, 100 + 100 + 500);
+        assert_eq!(root.files, 12);
+        assert_eq!(root.disk_size, 12 * 4096);
+        assert_eq!(root.dirs, 3);
+        // A second remove of the same node is refused.
+        assert!(!tree.remove(a));
+        assert_eq!(tree.get(Tree::ROOT).files, 12);
+    }
+
+    #[test]
+    fn remove_folder_and_root() {
+        let mut tree = sample_tree().tree;
+        let many = tree.find_child_dir(Tree::ROOT, "many").unwrap();
+        let f0 = tree.get(many).children[0];
+        assert!(tree.is_within(f0, many));
+        assert!(!tree.is_within(many, f0));
+        assert!(tree.remove(many));
+        let root = tree.get(Tree::ROOT);
+        assert_eq!(root.files, 3);
+        assert_eq!(root.dirs, 2);
+        assert_eq!(root.size, 3600);
+        assert!(tree.find_child_dir(Tree::ROOT, "many").is_none());
+        assert!(!tree.remove(Tree::ROOT));
     }
 
     #[test]

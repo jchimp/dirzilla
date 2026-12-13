@@ -8,7 +8,8 @@ use ratatui::widgets::{
     Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState,
 };
 
-use super::app::{App, BAR_WIDTH, Level, bar};
+use super::app::{App, BAR_WIDTH, Confirm, Level, bar};
+use crate::delete::Mode;
 use crate::model::{Metric, format_count, format_size};
 
 // One fixed dark palette, painted over the whole screen: the screen then looks the same on
@@ -25,7 +26,7 @@ const PANEL: Color = Color::Rgb(0x25, 0x25, 0x2b);
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-const FOOTER_KEYS: [(&str, &str); 9] = [
+const FOOTER_KEYS: [(&str, &str); 10] = [
     ("↑↓", "Move"),
     ("Enter", "Open"),
     ("Bksp", "Up"),
@@ -33,6 +34,7 @@ const FOOTER_KEYS: [(&str, &str); 9] = [
     ("s", "SVG"),
     ("e", "HTML"),
     ("r", "Rescan"),
+    ("Del", "Delete"),
     ("?", "Help"),
     ("q", "Quit"),
 ];
@@ -64,6 +66,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_footer(frame, footer);
     if let Some(view) = app.scan_view() {
         draw_scan_modal(frame, view, area);
+    }
+    if let Some(confirm) = app.confirm() {
+        draw_confirm_modal(frame, app, confirm, area);
     }
     draw_toasts(
         frame,
@@ -249,6 +254,86 @@ fn truncate(s: &str, width: usize) -> String {
     let mut out: String = s.chars().take(width.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Rectangle `width` x `height` centred in `area`, clipped to it.
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let (width, height) = (width.min(area.width), height.min(area.height));
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: Confirm, area: Rect) {
+    let Some(result) = app.result() else { return };
+    let tree = &result.tree;
+    let node = tree.get(confirm.id);
+    let width = (area.width * 4 / 5).min(100).max(area.width.min(30));
+    let rect = centered(area, width, 10);
+    let (title, color, key, action) = match confirm.mode {
+        Mode::Recycle => (" Move to Recycle Bin? ", ACCENT, "y", "move to Recycle Bin"),
+        Mode::Permanent => (" Delete permanently? ", Color::Red, "Shift+Y", "delete"),
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(color))
+        .title(Span::styled(
+            title,
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ))
+        .padding(Padding::new(2, 2, 1, 1))
+        .style(Style::new().bg(PANEL).fg(FG));
+    let inner = usize::from(block.inner(rect).width);
+
+    let muted = Style::new().fg(MUTED);
+    let name = if node.is_dir {
+        format!("{}/", node.name)
+    } else {
+        node.name.to_string()
+    };
+    let mut stats = format!(
+        "{} on disk · {} apparent",
+        format_size(node.disk_size),
+        format_size(node.size)
+    );
+    if node.is_dir {
+        stats.push_str(&format!(
+            " · {} files · {} folders",
+            format_count(node.files),
+            format_count(node.dirs)
+        ));
+    }
+    let warning = match confirm.mode {
+        Mode::Recycle => Line::styled("You can restore it from the Recycle Bin.", muted),
+        Mode::Permanent => Line::styled(
+            "This cannot be undone.",
+            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ),
+    };
+    let key_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
+    let text = Text::from(vec![
+        Line::styled(
+            truncate(&name, inner),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Line::styled(
+            truncate(&tree.path(confirm.id).display().to_string(), inner),
+            muted,
+        ),
+        Line::from(stats),
+        warning,
+        Line::from(vec![
+            Span::styled(key, key_style),
+            Span::raw(format!(" {action}    ")),
+            Span::styled("any other key", key_style),
+            Span::raw(" cancel"),
+        ]),
+    ]);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(Paragraph::new(text).block(block), rect);
 }
 
 fn draw_scan_modal(frame: &mut Frame, view: &super::app::ScanView, area: Rect) {
@@ -482,6 +567,28 @@ mod tests {
         assert!(text.contains("Keys"));
         assert!(text.contains("open folder"));
         assert!(text.contains("Export failed: nope"));
+    }
+
+    #[test]
+    fn confirm_modal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Delete); // 'many'
+        let text = lines(&render(&app, 110, 30)).join("\n");
+        assert!(text.contains("many/"));
+        assert!(text.contains("40.0 KB on disk · 100 B apparent · 10 files · 0 folders"));
+        assert!(text.contains("any other key cancel"));
+        if cfg!(windows) {
+            assert!(text.contains("Move to Recycle Bin?"));
+        } else {
+            assert!(text.contains("Delete permanently?") && text.contains("Shift+Y"));
+        }
+        press(&mut app, KeyCode::Esc);
+        app.handle_key(KeyEvent::new(
+            KeyCode::Delete,
+            ratatui::crossterm::event::KeyModifiers::SHIFT,
+        ));
+        let text = lines(&render(&app, 110, 30)).join("\n");
+        assert!(text.contains("Delete permanently?") && text.contains("cannot be undone"));
     }
 
     #[test]

@@ -5,6 +5,9 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- Delete the file or folder under the cursor: Del moves it to the Recycle Bin, Shift+Del deletes
+  it permanently. Both ask first. Totals update in place without a rescan.
+
 ## 0.1.0 (2026-12-06)
 
 First release. A Rust port of the Python `dirstat` tool.
