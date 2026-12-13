@@ -386,6 +386,7 @@ fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rec
             format!("{} selected items", format_count(n as u64)),
             bold,
         ));
+        lines.push(Line::default());
         for &id in confirm.targets.iter().take(CONFIRM_LISTED) {
             lines.push(Line::styled(truncate(&rel_path(tree, id), inner), muted));
         }
@@ -395,6 +396,7 @@ fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rec
                 muted,
             ));
         }
+        lines.push(Line::default());
     }
     let t = Totals::of(tree, &confirm.targets);
     let mut stats = format!(
@@ -797,7 +799,15 @@ mod tests {
 
         press(&mut app, KeyCode::Delete);
         let text = lines(&render(&app, 120, 30)).join("\n");
-        assert!(text.contains("2 selected items"));
+        let rows: Vec<&str> = text.lines().collect();
+        let head = rows
+            .iter()
+            .position(|l| l.contains("2 selected items"))
+            .unwrap();
+        // A blank line after the heading and another after the list of paths.
+        assert_eq!(rows[head + 1].trim_matches(|c| c == ' ' || c == '│'), "");
+        assert_eq!(rows[head + 4].trim_matches(|c| c == ' ' || c == '│'), "");
+        assert!(rows[head + 5].contains("on disk"));
         assert!(text.contains("44.0 KB on disk · 600 B apparent · 11 files · 1 folders"));
     }
 
