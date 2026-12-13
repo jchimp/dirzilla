@@ -52,8 +52,15 @@ at most 8. The result is the same for every value; only the speed changes.
 | s | save SVG screenshot of the current view |
 | e | export HTML report (whole scan, not just the current folder) and open it |
 | r | rescan, stays in the same folder |
+| Del | move the file or folder to the Recycle Bin (asks first; `y` confirms) |
+| Shift+Del | delete permanently (asks first; `Shift+Y` confirms) |
 | ? | help |
 | q / Ctrl+C | quit |
+
+After a delete the totals update in place; no rescan is needed. Off Windows there is no Recycle
+Bin, so Del also deletes permanently and asks for `Shift+Y`. Links and junctions are not deleted.
+If an item cannot go to the Recycle Bin (too big, network drive), Windows asks before it deletes
+it permanently.
 
 Esc cancels a running scan. Exports are named `rdirstat-YYYYMMDD-HHMMSS.svg` / `.html`.
 

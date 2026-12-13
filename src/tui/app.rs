@@ -20,6 +20,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 
 use super::{svg, ui};
+use crate::delete::{self, Mode};
 use crate::export_html::{self, DEFAULT_MAX_NODES};
 use crate::model::{Metric, NodeId, Tree};
 use crate::open;
@@ -38,6 +39,8 @@ Backspace / ←   go up
 m   cycle: size on disk → apparent size → file count
 s   save SVG screenshot
 e   export HTML report
+Del   move to Recycle Bin (asks first)
+Shift+Del   delete permanently (asks first)
 r   rescan
 q   quit";
 
@@ -69,6 +72,8 @@ pub type ScanFn =
 pub type ExportFn = Arc<dyn Fn(&ScanResult, &Path, usize) -> io::Result<PathBuf> + Send + Sync>;
 /// Opens a file in the default app. Same shape as [`open::open_file`].
 pub type OpenFn = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+/// Deletes a file or folder. Same shape as [`delete::delete_path`].
+pub type DeleteFn = Arc<dyn Fn(&Path, Mode) -> io::Result<()> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -102,12 +107,22 @@ pub enum Selected {
     Node(NodeId),
 }
 
+/// A delete waiting for the user to confirm it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Confirm {
+    pub id: NodeId,
+    /// Already mapped to what this system can do (see [`Mode::effective`]).
+    pub mode: Mode,
+}
+
 /// Messages from worker threads. Scan messages carry the scan generation, so a late message
 /// from an older, cancelled scan cannot overwrite a newer one.
 enum Msg {
     Progress(u64, Progress),
     ScanDone(u64, Result<ScanResult, ScanError>),
     Notify(Level, String),
+    /// A delete finished. Carries the scan generation its node id belongs to.
+    Deleted(u64, NodeId, Mode, io::Result<()>),
 }
 
 pub struct App {
@@ -117,6 +132,7 @@ pub struct App {
     pub scanner: ScanFn,
     pub exporter: ExportFn,
     pub opener: OpenFn,
+    pub deleter: DeleteFn,
     /// Folders the scanner reads at the same time; passed to every scan and rescan.
     pub threads: usize,
 
@@ -139,9 +155,15 @@ pub struct App {
     /// Folder names from the root down to the folder shown before a rescan.
     restore: Vec<String>,
 
+    confirm: Option<Confirm>,
+    /// The node being deleted. One delete at a time keeps the tree update simple.
+    deleting: Option<NodeId>,
+
     toasts: Vec<Toast>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    /// Export and delete threads. Quitting waits for them, so a file is never left
+    /// half-written or a folder half-deleted.
     exports: Vec<JoinHandle<()>>,
 
     quit: bool,
@@ -160,6 +182,7 @@ impl App {
             scanner: Arc::new(scanner::scan),
             exporter: Arc::new(export_html::export_html),
             opener: Arc::new(open::open_file),
+            deleter: Arc::new(delete::delete_path),
             threads: scanner::default_threads(),
             result: None,
             current: Tree::ROOT,
@@ -172,6 +195,8 @@ impl App {
             scan_gen: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             restore: Vec::new(),
+            confirm: None,
+            deleting: None,
             toasts: Vec::new(),
             tx,
             rx,
@@ -201,6 +226,10 @@ impl App {
 
     pub fn scan_view(&self) -> Option<&ScanView> {
         self.scan.as_ref()
+    }
+
+    pub fn confirm(&self) -> Option<Confirm> {
+        self.confirm
     }
 
     pub fn toasts(&self) -> &[Toast] {
@@ -280,6 +309,17 @@ impl App {
             }
             return;
         }
+        if let Some(confirm) = self.confirm.take() {
+            // Permanent delete needs Shift+Y, so a stray 'y' cannot destroy anything.
+            let yes = match confirm.mode {
+                Mode::Recycle => matches!(key.code, KeyCode::Char('y' | 'Y')),
+                Mode::Permanent => key.code == KeyCode::Char('Y'),
+            };
+            if yes {
+                self.start_delete(confirm);
+            }
+            return;
+        }
         let page = self.page.get().max(1) as isize;
         match key.code {
             KeyCode::Up => self.move_cursor(-1),
@@ -294,6 +334,10 @@ impl App {
             KeyCode::Char('s') => self.screenshot(),
             KeyCode::Char('e') => self.export(),
             KeyCode::Char('r') => self.rescan(),
+            KeyCode::Delete if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.ask_delete(Mode::Permanent)
+            }
+            KeyCode::Delete => self.ask_delete(Mode::Recycle),
             KeyCode::Char('?') => self.help(),
             KeyCode::Char('q') => self.request_quit(),
             _ => {}
@@ -360,6 +404,98 @@ impl App {
         }
         self.quit = true;
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    // ---- delete -----------------------------------------------------------
+
+    /// Show the confirm dialog for the row under the cursor.
+    fn ask_delete(&mut self, mode: Mode) {
+        let Some(Selected::Node(id)) = self.selected() else {
+            return;
+        };
+        if self.deleting.is_some() {
+            self.notify(Level::Warning, "A delete is still running.");
+            return;
+        }
+        self.confirm = Some(Confirm {
+            id,
+            mode: mode.effective(),
+        });
+    }
+
+    /// Delete on a thread: a large folder can take minutes, and the Recycle Bin may show a
+    /// Windows dialog.
+    fn start_delete(&mut self, confirm: Confirm) {
+        let Some(result) = &self.result else { return };
+        let path = result.tree.path(confirm.id);
+        let verb = match confirm.mode {
+            Mode::Recycle => "Moving to Recycle Bin",
+            Mode::Permanent => "Deleting",
+        };
+        self.notify(Level::Info, format!("{verb}: {}…", path.display()));
+        self.deleting = Some(confirm.id);
+        let (deleter, tx, generation) = (Arc::clone(&self.deleter), self.tx.clone(), self.scan_gen);
+        self.exports.push(thread::spawn(move || {
+            let res = panic::catch_unwind(AssertUnwindSafe(|| deleter(&path, confirm.mode)))
+                .unwrap_or_else(|_| Err(io::Error::other("the delete crashed")));
+            let _ = tx.send(Msg::Deleted(generation, confirm.id, confirm.mode, res));
+        }));
+    }
+
+    /// Apply a finished delete: take the node out of the tree, so no rescan is needed.
+    fn delete_done(&mut self, generation: u64, id: NodeId, mode: Mode, res: io::Result<()>) {
+        self.deleting = None;
+        let Some(result) = &self.result else { return };
+        // A rescan finished after the delete started: the ids belong to an older tree, and
+        // the new scan already shows the disk as it is.
+        let current_tree = generation == self.scan_gen && self.scan.is_none();
+        let (path, is_dir) = if current_tree {
+            let tree = &result.tree;
+            (tree.path(id).display().to_string(), tree.get(id).is_dir)
+        } else {
+            ("item".to_string(), false)
+        };
+        if let Err(e) = res {
+            let mut text = format!("Cannot delete {path}: {e}");
+            if is_dir && mode == Mode::Permanent {
+                text.push_str("\nPart of the folder may be gone. Press r to rescan.");
+            }
+            self.notify(Level::Error, text);
+            return;
+        }
+        let done = match mode {
+            Mode::Recycle => "Moved to Recycle Bin",
+            Mode::Permanent => "Deleted",
+        };
+        self.notify(Level::Info, format!("{done}: {path}"));
+        if !current_tree {
+            return;
+        }
+
+        let selected = match self.selected() {
+            Some(Selected::Node(s)) if s != id => Some(s),
+            _ => None,
+        };
+        let old_cursor = self.cursor;
+        // Arc::make_mut copies the tree only if an export thread still holds it.
+        let Some(result) = &mut self.result else {
+            return;
+        };
+        let tree = &mut Arc::make_mut(result).tree;
+        let inside = tree.is_within(self.current, id);
+        let parent = tree.get(id).parent;
+        tree.remove(id);
+        if inside {
+            // The folder on screen is gone; show the folder that held the deleted item.
+            self.current = parent.unwrap_or(Tree::ROOT);
+            self.refresh(None);
+        } else if selected.is_some() {
+            self.refresh(selected);
+        } else {
+            // The deleted row was under the cursor: keep the cursor at the same place.
+            self.refresh(None);
+            self.cursor = old_cursor.min(self.row_count().saturating_sub(1));
+        }
     }
 
     // ---- exports ----------------------------------------------------------
@@ -497,6 +633,7 @@ impl App {
                 Msg::ScanDone(g, result) if g == self.scan_gen => self.scan_done(result),
                 Msg::ScanDone(..) => {}
                 Msg::Notify(level, text) => self.notify(level, text),
+                Msg::Deleted(g, id, mode, res) => self.delete_done(g, id, mode, res),
             }
         }
         let now = Instant::now();
@@ -570,6 +707,7 @@ mod tests {
         app.scanner = scan_fn(|_, _| panic!("real scanner called in a test"));
         app.exporter = export_fn(|_, _, _| panic!("real exporter called in a test"));
         app.opener = open_fn(|_| panic!("real opener called in a test"));
+        app.deleter = Arc::new(|_: &Path, _| panic!("real deleter called in a test"));
         app.set_result(result);
         app
     }
@@ -600,6 +738,149 @@ mod tests {
 
     fn toast_texts(app: &App) -> Vec<String> {
         app.toasts().iter().map(|t| t.text.clone()).collect()
+    }
+
+    /// Records each delete call and answers with `fail` (an error message) or success.
+    fn recording_deleter(
+        app: &mut App,
+        fail: Option<&'static str>,
+    ) -> Arc<Mutex<Vec<(PathBuf, Mode)>>> {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let rec = Arc::clone(&calls);
+        app.deleter = Arc::new(move |p: &Path, m| {
+            rec.lock().unwrap().push((p.to_path_buf(), m));
+            match fail {
+                Some(msg) => Err(io::Error::other(msg)),
+                None => Ok(()),
+            }
+        });
+        calls
+    }
+
+    fn wait_delete(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.deleting.is_some() {
+            app.pump();
+            assert!(Instant::now() < deadline, "delete did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn delete_asks_and_cancel_does_nothing() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let calls = recording_deleter(&mut app, None);
+        press(&mut app, KeyCode::Delete);
+        let c = app.confirm().expect("confirm dialog");
+        assert_eq!(c.mode, Mode::Recycle.effective());
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.confirm().is_none());
+        // Navigation keys are swallowed by the dialog too.
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Down);
+        assert!(app.confirm().is_none());
+        assert_eq!(app.cursor(), 0);
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_file_updates_tree_without_rescan() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let calls = recording_deleter(&mut app, None);
+        // Root rows by disk size: many, big, top.dat, empty.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(selected_name(&app), "top.dat");
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Char('y'));
+        wait_delete(&mut app);
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("top.dat"));
+        assert_eq!(calls[0].1, Mode::Recycle.effective());
+        let tree = &app.result().unwrap().tree;
+        assert_eq!(tree.get(Tree::ROOT).files, 12);
+        assert_eq!(app.row_count(), 3);
+        // The cursor stays at the same place, now on the next row.
+        assert_eq!(app.cursor(), 2);
+        assert_eq!(selected_name(&app), "empty");
+        assert!(toast_texts(&app).iter().any(|t| t.contains("top.dat")));
+    }
+
+    #[test]
+    fn permanent_delete_needs_shift_y() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let calls = recording_deleter(&mut app, None);
+        app.handle_key(shift(KeyCode::Delete));
+        assert_eq!(app.confirm().unwrap().mode, Mode::Permanent);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.confirm().is_none());
+        assert!(calls.lock().unwrap().is_empty());
+
+        app.handle_key(shift(KeyCode::Delete));
+        app.handle_key(shift(KeyCode::Char('Y')));
+        wait_delete(&mut app);
+        assert_eq!(calls.lock().unwrap()[0].1, Mode::Permanent);
+        assert!(
+            app.result()
+                .unwrap()
+                .tree
+                .find_child_dir(Tree::ROOT, "many")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn failed_delete_keeps_tree() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        recording_deleter(&mut app, Some("access denied"));
+        app.handle_key(shift(KeyCode::Delete));
+        app.handle_key(shift(KeyCode::Char('Y')));
+        wait_delete(&mut app);
+        assert_eq!(app.result().unwrap().tree.get(Tree::ROOT).files, 13);
+        assert_eq!(app.row_count(), 4);
+        let texts = toast_texts(&app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("access denied") && t.contains("rescan")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn delete_of_open_folder_moves_up() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let g = Arc::clone(&gate);
+        // Block the delete until the test has opened the folder being deleted.
+        app.deleter = Arc::new(move |_: &Path, _| {
+            drop(g.lock().unwrap());
+            Ok(())
+        });
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(name(&app, app.current()), "many");
+        drop(held);
+        wait_delete(&mut app);
+        assert_eq!(app.current(), Tree::ROOT);
+        assert_eq!(app.row_count(), 3);
+    }
+
+    #[test]
+    fn delete_ignores_dotdot_row() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        assert!(app.confirm().is_none());
     }
 
     #[test]

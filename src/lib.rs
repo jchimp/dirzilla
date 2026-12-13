@@ -1,5 +1,6 @@
 //! rdirstat: terminal disk usage browser.
 
+pub mod delete;
 pub mod disksize;
 pub mod export_html;
 pub mod model;
