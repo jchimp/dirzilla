@@ -5,6 +5,9 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- Selection: Space selects files and folders across folders, `v` lists them, and Del or
+  Shift+Del deletes the whole selection after one confirm. A rescan keeps the selection by path.
+
 - Delete the file or folder under the cursor: Del moves it to the Recycle Bin, Shift+Del deletes
   it permanently. Both ask first. Totals update in place without a rescan.
 
