@@ -5,6 +5,8 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+## 0.1.1 (2026-12-12)
+
 - Selection: Space selects files and folders across folders, `v` lists them, and Del or
   Shift+Del deletes the whole selection after one confirm. A rescan keeps the selection by path.
 
