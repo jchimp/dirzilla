@@ -380,6 +380,7 @@ fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rec
             truncate(&tree.path(id).display().to_string(), inner),
             muted,
         ));
+        lines.push(Line::default());
     } else {
         let n = confirm.targets.len();
         lines.push(Line::styled(
@@ -772,6 +773,10 @@ mod tests {
         ));
         let text = lines(&render(&app, 110, 30)).join("\n");
         assert!(text.contains("Delete permanently?") && text.contains("cannot be undone"));
+        // A blank line between the path and the size line, as in the dialog for several items.
+        let rows: Vec<&str> = text.lines().collect();
+        let size = rows.iter().position(|l| l.contains("on disk · ")).unwrap();
+        assert_eq!(rows[size - 1].trim_matches(|c| c == ' ' || c == '│'), "");
     }
 
     #[test]
