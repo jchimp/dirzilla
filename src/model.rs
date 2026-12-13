@@ -204,6 +204,32 @@ impl Tree {
         kids
     }
 
+    /// Names from below the root down to `id`. Empty for the root.
+    pub fn names(&self, id: NodeId) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cur = id;
+        while let Some(parent) = self.get(cur).parent {
+            names.push(self.get(cur).name.to_string());
+            cur = parent;
+        }
+        names.reverse();
+        names
+    }
+
+    /// The node reached by walking `names` down from the root, if every step exists.
+    pub fn find_names(&self, names: &[String]) -> Option<NodeId> {
+        let mut id = Tree::ROOT;
+        for name in names {
+            id = self
+                .get(id)
+                .children
+                .iter()
+                .copied()
+                .find(|&c| &*self.get(c).name == name.as_str())?;
+        }
+        Some(id)
+    }
+
     /// Child folder of `id` named `name`, if any.
     pub fn find_child_dir(&self, id: NodeId, name: &str) -> Option<NodeId> {
         self.get(id)
@@ -337,6 +363,17 @@ mod tests {
         assert_eq!(root.size, 3600);
         assert!(tree.find_child_dir(Tree::ROOT, "many").is_none());
         assert!(!tree.remove(Tree::ROOT));
+    }
+
+    #[test]
+    fn names_round_trip() {
+        let tree = sample_tree().tree;
+        let big = tree.find_child_dir(Tree::ROOT, "big").unwrap();
+        let b = tree.get(big).children[1];
+        assert_eq!(tree.names(b), ["big", "b.txt"]);
+        assert_eq!(tree.find_names(&tree.names(b)), Some(b));
+        assert_eq!(tree.find_names(&[]), Some(Tree::ROOT));
+        assert_eq!(tree.find_names(&["big".into(), "nope".into()]), None);
     }
 
     #[test]

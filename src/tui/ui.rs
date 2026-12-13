@@ -10,7 +10,7 @@ use ratatui::widgets::{
 
 use super::app::{App, BAR_WIDTH, Confirm, Level, bar};
 use crate::delete::Mode;
-use crate::model::{Metric, format_count, format_size};
+use crate::model::{Metric, NodeId, Tree, format_count, format_size};
 
 // One fixed dark palette, painted over the whole screen: the screen then looks the same on
 // light and dark terminals, and the SVG screenshot matches what was on screen.
@@ -23,13 +23,16 @@ const CURSOR: Color = Color::Rgb(0x26, 0x4f, 0x78);
 const TITLE_BG: Color = Color::Rgb(0x1f, 0x3a, 0x57);
 const ACCENT: Color = Color::Rgb(0x4f, 0xc1, 0xff);
 const PANEL: Color = Color::Rgb(0x25, 0x25, 0x2b);
+const MARK: Color = Color::Rgb(0xe5, 0xc0, 0x7b);
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-const FOOTER_KEYS: [(&str, &str); 10] = [
-    ("↑↓", "Move"),
+// Arrow keys are left out so the rest fits a 110-column terminal; `?` lists every key.
+const FOOTER_KEYS: [(&str, &str); 11] = [
     ("Enter", "Open"),
     ("Bksp", "Up"),
+    ("Space", "Select"),
+    ("v", "List"),
     ("m", "Metric"),
     ("s", "SVG"),
     ("e", "HTML"),
@@ -67,6 +70,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(view) = app.scan_view() {
         draw_scan_modal(frame, view, area);
     }
+    if let Some(cursor) = app.selection_view() {
+        draw_selection_modal(frame, app, cursor, area);
+    }
     if let Some(confirm) = app.confirm() {
         draw_confirm_modal(frame, app, confirm, area);
     }
@@ -97,6 +103,24 @@ fn draw_header(frame: &mut Frame, app: &App, crumbs: Rect, totals: Rect) {
         .style(raised),
         crumbs,
     );
+    // The selection summary sits at the right end of the path line; the totals line below is
+    // already full on a normal-width terminal.
+    let items = app.selection_items();
+    if !items.is_empty() {
+        let t = Totals::of(tree, &items);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!(
+                    "{} selected · {} ",
+                    format_count(items.len() as u64),
+                    format_size(t.disk)
+                ),
+                Style::new().fg(MARK).add_modifier(Modifier::BOLD),
+            ))
+            .right_aligned(),
+            crumbs,
+        );
+    }
 
     let muted = Style::new().fg(MUTED);
     let mut spans = vec![
@@ -160,6 +184,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     let dirs_w = format_count(current.dirs).len().max("Folders".len());
     let size_w = size_header.len().max("1023.9 KB".len());
     let widths = [
+        Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(6),
         Constraint::Length(BAR_WIDTH as u16),
@@ -179,9 +204,11 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let rows = (offset..count.min(offset + visible)).map(|i| {
         let row = if i < up {
-            Row::new([Cell::from(Span::styled("..", bold))])
+            Row::new([Cell::from(""), Cell::from(Span::styled("..", bold))])
         } else {
-            let child = tree.get(app.rows()[i - up]);
+            let id = app.rows()[i - up];
+            let child = tree.get(id);
+            let marked = app.is_selected(id);
             let frac = app.metric.value(child) as f64 / total;
             let (name, dirs) = if child.is_dir {
                 let (suffix, style) = match child.error {
@@ -195,7 +222,17 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
             } else {
                 (Cell::from(child.name.to_string()), Cell::from(""))
             };
+            let (mark, name) = if marked {
+                let style = Style::new().fg(MARK).add_modifier(Modifier::BOLD);
+                (
+                    Cell::from(Span::styled("*", style)),
+                    name.style(Style::new().fg(MARK)),
+                )
+            } else {
+                (Cell::from(""), name)
+            };
             Row::new([
+                mark,
                 name,
                 right(format!("{:.1}", frac * 100.0)),
                 Cell::from(Span::styled(
@@ -215,6 +252,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     });
 
     let header = Row::new([
+        Cell::from(""),
         Cell::from("Name"),
         right("%".into()),
         Cell::from(""),
@@ -267,12 +305,50 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: Confirm, area: Rect) {
+/// Summed numbers of items that do not nest.
+struct Totals {
+    disk: u64,
+    size: u64,
+    files: u64,
+    dirs: u64,
+}
+
+impl Totals {
+    fn of(tree: &Tree, items: &[NodeId]) -> Totals {
+        let mut t = Totals {
+            disk: 0,
+            size: 0,
+            files: 0,
+            dirs: 0,
+        };
+        for &id in items {
+            let n = tree.get(id);
+            t.disk += n.disk_size;
+            t.size += n.size;
+            t.files += n.files;
+            if n.is_dir {
+                t.dirs += 1 + n.dirs;
+            }
+        }
+        t
+    }
+}
+
+/// Path of `id` below the scan root, with a trailing separator for folders.
+fn rel_path(tree: &Tree, id: NodeId) -> String {
+    let mut s = tree.names(id).join(std::path::MAIN_SEPARATOR_STR);
+    if tree.get(id).is_dir {
+        s.push(std::path::MAIN_SEPARATOR);
+    }
+    s
+}
+
+/// How many target paths the confirm dialog lists before "… and N more".
+const CONFIRM_LISTED: usize = 5;
+
+fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rect) {
     let Some(result) = app.result() else { return };
     let tree = &result.tree;
-    let node = tree.get(confirm.id);
-    let width = (area.width * 4 / 5).min(100).max(area.width.min(30));
-    let rect = centered(area, width, 10);
     let (title, color, key, action) = match confirm.mode {
         Mode::Recycle => (" Move to Recycle Bin? ", ACCENT, "y", "move to Recycle Bin"),
         Mode::Permanent => (" Delete permanently? ", Color::Red, "Shift+Y", "delete"),
@@ -286,54 +362,159 @@ fn draw_confirm_modal(frame: &mut Frame, app: &App, confirm: Confirm, area: Rect
         ))
         .padding(Padding::new(2, 2, 1, 1))
         .style(Style::new().bg(PANEL).fg(FG));
-    let inner = usize::from(block.inner(rect).width);
+    let width = (area.width * 4 / 5).min(100).max(area.width.min(30));
+    let inner = usize::from(width.saturating_sub(6));
 
     let muted = Style::new().fg(MUTED);
-    let name = if node.is_dir {
-        format!("{}/", node.name)
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+    if let [id] = confirm.targets[..] {
+        let node = tree.get(id);
+        let name = if node.is_dir {
+            format!("{}/", node.name)
+        } else {
+            node.name.to_string()
+        };
+        lines.push(Line::styled(truncate(&name, inner), bold));
+        lines.push(Line::styled(
+            truncate(&tree.path(id).display().to_string(), inner),
+            muted,
+        ));
     } else {
-        node.name.to_string()
-    };
+        let n = confirm.targets.len();
+        lines.push(Line::styled(
+            format!("{} selected items", format_count(n as u64)),
+            bold,
+        ));
+        for &id in confirm.targets.iter().take(CONFIRM_LISTED) {
+            lines.push(Line::styled(truncate(&rel_path(tree, id), inner), muted));
+        }
+        if n > CONFIRM_LISTED {
+            lines.push(Line::styled(
+                format!("… and {} more", n - CONFIRM_LISTED),
+                muted,
+            ));
+        }
+    }
+    let t = Totals::of(tree, &confirm.targets);
     let mut stats = format!(
         "{} on disk · {} apparent",
-        format_size(node.disk_size),
-        format_size(node.size)
+        format_size(t.disk),
+        format_size(t.size)
     );
-    if node.is_dir {
+    if t.dirs > 0 || confirm.targets.len() > 1 {
         stats.push_str(&format!(
             " · {} files · {} folders",
-            format_count(node.files),
-            format_count(node.dirs)
+            format_count(t.files),
+            format_count(t.dirs)
         ));
     }
-    let warning = match confirm.mode {
+    lines.push(Line::from(stats));
+    lines.push(match confirm.mode {
+        Mode::Recycle if confirm.targets.len() > 1 => {
+            Line::styled("You can restore them from the Recycle Bin.", muted)
+        }
         Mode::Recycle => Line::styled("You can restore it from the Recycle Bin.", muted),
         Mode::Permanent => Line::styled(
             "This cannot be undone.",
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
-    };
+    });
     let key_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
-    let text = Text::from(vec![
-        Line::styled(
-            truncate(&name, inner),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Line::styled(
-            truncate(&tree.path(confirm.id).display().to_string(), inner),
-            muted,
-        ),
-        Line::from(stats),
-        warning,
-        Line::from(vec![
-            Span::styled(key, key_style),
-            Span::raw(format!(" {action}    ")),
-            Span::styled("any other key", key_style),
-            Span::raw(" cancel"),
-        ]),
-    ]);
+    lines.push(Line::from(vec![
+        Span::styled(key, key_style),
+        Span::raw(format!(" {action}    ")),
+        Span::styled("any other key", key_style),
+        Span::raw(" cancel"),
+    ]));
+    // Border and padding take two lines above and two below.
+    let rect = centered(area, width, lines.len() as u16 + 4);
     frame.render_widget(Clear, rect);
-    frame.render_widget(Paragraph::new(text).block(block), rect);
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+fn draw_selection_modal(frame: &mut Frame, app: &App, cursor: usize, area: Rect) {
+    let Some(result) = app.result() else { return };
+    let tree = &result.tree;
+    let items = app.selection_items();
+    let t = Totals::of(tree, &items);
+    let width = (area.width * 4 / 5).min(120).max(area.width.min(40));
+    let height = (area.height * 4 / 5).max(area.height.min(10));
+    let rect = centered(area, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(MARK))
+        .title(Span::styled(
+            format!(
+                " Selection: {} items · {} on disk ",
+                format_count(items.len() as u64),
+                format_size(t.disk)
+            ),
+            Style::new().fg(MARK).add_modifier(Modifier::BOLD),
+        ))
+        .padding(Padding::horizontal(1))
+        .style(Style::new().bg(PANEL).fg(FG));
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    let [list, hint] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+
+    let size_metric = if app.metric == Metric::Apparent {
+        Metric::Apparent
+    } else {
+        Metric::Disk
+    };
+    let visible = usize::from(list.height.saturating_sub(1));
+    app.sel_page.set(visible.max(1));
+    let cursor = cursor.min(items.len().saturating_sub(1));
+    let offset = scroll_offset(app.sel_offset.get(), cursor, visible, items.len());
+    app.sel_offset.set(offset);
+    let rows = items.iter().skip(offset).take(visible).map(|&id| {
+        let n = tree.get(id);
+        Row::new([
+            Cell::from(rel_path(tree, id)),
+            right(format_size(size_metric.value(n))),
+            right(format_count(n.files)),
+        ])
+    });
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let header = Row::new([
+        Cell::from("Path"),
+        right(size_metric.label().into()),
+        right("Files".into()),
+    ])
+    .style(bold.fg(ACCENT));
+    let widths = [
+        Constraint::Fill(1),
+        Constraint::Length(size_metric.label().len().max(9) as u16),
+        Constraint::Length(format_count(t.files).len().max(5) as u16),
+    ];
+    let table = Table::new(rows, widths)
+        .header(header)
+        .row_highlight_style(Style::new().bg(CURSOR));
+    let mut state = TableState::default();
+    if !items.is_empty() {
+        state.select(Some(cursor - offset));
+    }
+    frame.render_stateful_widget(table, list, &mut state);
+
+    let key = Style::new().fg(MARK).add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    // Off Windows there is no Recycle Bin: Del already deletes for good.
+    let deletes: &[(&str, &str)] = if Mode::Recycle.effective() == Mode::Recycle {
+        &[("Del", "Recycle all"), ("Shift+Del", "Delete all")]
+    } else {
+        &[("Del", "Delete all")]
+    };
+    let hints = [("Space", "Unselect"), ("c", "Clear all")]
+        .iter()
+        .chain(deletes)
+        .chain(&[("Esc", "Close")]);
+    for &(k, label) in hints {
+        spans.push(Span::styled(k, key));
+        spans.push(Span::styled(format!(" {label}   "), Style::new().fg(MUTED)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), hint);
 }
 
 fn draw_scan_modal(frame: &mut Frame, view: &super::app::ScanView, area: Rect) {
@@ -575,7 +756,7 @@ mod tests {
         press(&mut app, KeyCode::Delete); // 'many'
         let text = lines(&render(&app, 110, 30)).join("\n");
         assert!(text.contains("many/"));
-        assert!(text.contains("40.0 KB on disk · 100 B apparent · 10 files · 0 folders"));
+        assert!(text.contains("40.0 KB on disk · 100 B apparent · 10 files · 1 folders"));
         assert!(text.contains("any other key cancel"));
         if cfg!(windows) {
             assert!(text.contains("Move to Recycle Bin?"));
@@ -589,6 +770,35 @@ mod tests {
         ));
         let text = lines(&render(&app, 110, 30)).join("\n");
         assert!(text.contains("Delete permanently?") && text.contains("cannot be undone"));
+    }
+
+    #[test]
+    fn selection_marks_and_list() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char(' ')); // many
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // top.dat
+        let text = lines(&render(&app, 120, 30));
+        assert!(
+            text[1].trim_end().ends_with("2 selected · 44.0 KB"),
+            "{}",
+            text[1]
+        );
+        assert!(text[4].starts_with("* many/"), "{}", text[4]);
+        assert!(text[5].starts_with("  big/"), "{}", text[5]);
+        assert!(text[6].starts_with("* top.dat"), "{}", text[6]);
+
+        press(&mut app, KeyCode::Char('v'));
+        let text = lines(&render(&app, 120, 30)).join("\n");
+        assert!(text.contains("Selection: 2 items · 44.0 KB on disk"));
+        assert!(text.contains("Unselect"));
+        let sep = std::path::MAIN_SEPARATOR;
+        assert!(text.contains(&format!("many{sep}")));
+
+        press(&mut app, KeyCode::Delete);
+        let text = lines(&render(&app, 120, 30)).join("\n");
+        assert!(text.contains("2 selected items"));
+        assert!(text.contains("44.0 KB on disk · 600 B apparent · 11 files · 1 folders"));
     }
 
     #[test]

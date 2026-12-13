@@ -5,6 +5,7 @@
 //! through a channel; [`App::pump`] applies those messages on the UI thread.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -37,10 +38,12 @@ pub const HELP: &str = "\
 Enter / →   open folder
 Backspace / ←   go up
 m   cycle: size on disk → apparent size → file count
+Space   select / unselect
+v   show the selection
 s   save SVG screenshot
 e   export HTML report
-Del   move to Recycle Bin (asks first)
-Shift+Del   delete permanently (asks first)
+Del   move to Recycle Bin (the selection, if any; asks first)
+Shift+Del   delete permanently (the selection, if any; asks first)
 r   rescan
 q   quit";
 
@@ -108,9 +111,10 @@ pub enum Selected {
 }
 
 /// A delete waiting for the user to confirm it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirm {
-    pub id: NodeId,
+    /// Items to delete. None lies inside another.
+    pub targets: Vec<NodeId>,
     /// Already mapped to what this system can do (see [`Mode::effective`]).
     pub mode: Mode,
 }
@@ -121,8 +125,9 @@ enum Msg {
     Progress(u64, Progress),
     ScanDone(u64, Result<ScanResult, ScanError>),
     Notify(Level, String),
-    /// A delete finished. Carries the scan generation its node id belongs to.
-    Deleted(u64, NodeId, Mode, io::Result<()>),
+    /// A delete finished: one result per target. Carries the scan generation the node ids
+    /// belong to.
+    Deleted(u64, Mode, Vec<(NodeId, io::Result<()>)>),
 }
 
 pub struct App {
@@ -156,8 +161,20 @@ pub struct App {
     restore: Vec<String>,
 
     confirm: Option<Confirm>,
-    /// The node being deleted. One delete at a time keeps the tree update simple.
-    deleting: Option<NodeId>,
+    /// True while a delete runs. One delete at a time keeps the tree update simple.
+    deleting: bool,
+
+    /// Items the user selected with Space. May hold items inside other selected folders;
+    /// [`App::selection_items`] leaves those out.
+    selection: HashSet<NodeId>,
+    /// Cursor in the selection list while it is open.
+    sel_view: Option<usize>,
+    /// First displayed row of the selection list. Set by the renderer.
+    pub(crate) sel_offset: Cell<usize>,
+    /// Selection rows that fit on screen, for PgUp/PgDn. Set by the renderer.
+    pub(crate) sel_page: Cell<usize>,
+    /// Selection saved by a rescan, as names from the root; mapped onto the new tree.
+    restore_sel: Vec<Vec<String>>,
 
     toasts: Vec<Toast>,
     tx: Sender<Msg>,
@@ -196,7 +213,12 @@ impl App {
             cancel: Arc::new(AtomicBool::new(false)),
             restore: Vec::new(),
             confirm: None,
-            deleting: None,
+            deleting: false,
+            selection: HashSet::new(),
+            sel_view: None,
+            sel_offset: Cell::new(0),
+            sel_page: Cell::new(10),
+            restore_sel: Vec::new(),
             toasts: Vec::new(),
             tx,
             rx,
@@ -228,8 +250,46 @@ impl App {
         self.scan.as_ref()
     }
 
-    pub fn confirm(&self) -> Option<Confirm> {
-        self.confirm
+    pub fn confirm(&self) -> Option<&Confirm> {
+        self.confirm.as_ref()
+    }
+
+    pub fn is_selected(&self, id: NodeId) -> bool {
+        self.selection.contains(&id)
+    }
+
+    /// Cursor in the selection list, when it is open.
+    pub fn selection_view(&self) -> Option<usize> {
+        self.sel_view
+    }
+
+    /// Selected items, leaving out those inside another selected folder, largest first under
+    /// the current metric.
+    pub fn selection_items(&self) -> Vec<NodeId> {
+        let Some(result) = &self.result else {
+            return Vec::new();
+        };
+        let tree = &result.tree;
+        let mut items: Vec<NodeId> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let mut cur = tree.get(id).parent;
+                while let Some(p) = cur {
+                    if self.selection.contains(&p) {
+                        return false;
+                    }
+                    cur = tree.get(p).parent;
+                }
+                true
+            })
+            .collect();
+        items.sort_by_cached_key(|&c| {
+            let n = tree.get(c);
+            (std::cmp::Reverse(self.metric.value(n)), tree.path(c))
+        });
+        items
     }
 
     pub fn toasts(&self) -> &[Toast] {
@@ -273,6 +333,19 @@ impl App {
     /// Show `result`, in the folder saved by the last rescan if it still exists.
     pub fn set_result(&mut self, result: ScanResult) {
         self.current = find(&result.tree, &self.restore);
+        // Node ids change with every scan, so the selection is carried over by path.
+        let saved = std::mem::take(&mut self.restore_sel);
+        self.selection = saved
+            .iter()
+            .filter_map(|names| result.tree.find_names(names))
+            .collect();
+        let lost = saved.len() - self.selection.len();
+        if lost > 0 {
+            self.notify(
+                Level::Warning,
+                format!("{lost} selected item(s) no longer exist and were unselected."),
+            );
+        }
         self.result = Some(Arc::new(result));
         self.refresh(None);
     }
@@ -320,6 +393,10 @@ impl App {
             }
             return;
         }
+        if self.sel_view.is_some() {
+            self.selection_key(key);
+            return;
+        }
         let page = self.page.get().max(1) as isize;
         match key.code {
             KeyCode::Up => self.move_cursor(-1),
@@ -330,6 +407,8 @@ impl App {
             KeyCode::End => self.cursor = self.row_count().saturating_sub(1),
             KeyCode::Enter | KeyCode::Right => self.open_selected(),
             KeyCode::Backspace | KeyCode::Left => self.go_up(),
+            KeyCode::Char(' ') => self.toggle_select(),
+            KeyCode::Char('v') => self.open_selection(),
             KeyCode::Char('m') => self.cycle_metric(),
             KeyCode::Char('s') => self.screenshot(),
             KeyCode::Char('e') => self.export(),
@@ -406,19 +485,100 @@ impl App {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    // ---- delete -----------------------------------------------------------
+    // ---- selection --------------------------------------------------------
 
-    /// Show the confirm dialog for the row under the cursor.
-    fn ask_delete(&mut self, mode: Mode) {
+    /// Select or unselect the row under the cursor, then move down, so Space held down
+    /// selects a run of rows.
+    fn toggle_select(&mut self) {
         let Some(Selected::Node(id)) = self.selected() else {
             return;
         };
-        if self.deleting.is_some() {
+        if !self.selection.remove(&id) {
+            self.selection.insert(id);
+        }
+        self.move_cursor(1);
+    }
+
+    fn open_selection(&mut self) {
+        if self.selection.is_empty() {
+            self.notify(
+                Level::Info,
+                "Nothing selected. Space selects the row under the cursor.",
+            );
+            return;
+        }
+        self.sel_view = Some(0);
+        self.sel_offset.set(0);
+    }
+
+    /// Keys while the selection list is open.
+    fn selection_key(&mut self, key: KeyEvent) {
+        let items = self.selection_items();
+        let last = items.len().saturating_sub(1);
+        let cursor = self.sel_view.unwrap_or(0).min(last);
+        let page = self.sel_page.get().max(1);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        self.sel_view = Some(match key.code {
+            KeyCode::Up => cursor.saturating_sub(1),
+            KeyCode::Down => (cursor + 1).min(last),
+            KeyCode::PageUp => cursor.saturating_sub(page),
+            KeyCode::PageDown => (cursor + page).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Char(' ') => {
+                // Unselect the item and anything selected inside it; otherwise those would
+                // pop up in its place.
+                if let (Some(&id), Some(result)) = (items.get(cursor), &self.result) {
+                    let tree = &result.tree;
+                    self.selection.retain(|&s| !tree.is_within(s, id));
+                }
+                if self.selection.is_empty() {
+                    self.sel_view = None;
+                    return;
+                }
+                cursor.min(last.saturating_sub(1))
+            }
+            KeyCode::Char('c') => {
+                self.selection.clear();
+                self.sel_view = None;
+                return;
+            }
+            KeyCode::Delete => {
+                self.sel_view = None;
+                self.ask_delete(if shift {
+                    Mode::Permanent
+                } else {
+                    Mode::Recycle
+                });
+                return;
+            }
+            KeyCode::Esc | KeyCode::Char('v') => {
+                self.sel_view = None;
+                return;
+            }
+            _ => cursor,
+        });
+    }
+
+    // ---- delete -----------------------------------------------------------
+
+    /// Show the confirm dialog for the selection, or for the row under the cursor when
+    /// nothing is selected (the usual file manager rule).
+    fn ask_delete(&mut self, mode: Mode) {
+        if self.deleting {
             self.notify(Level::Warning, "A delete is still running.");
             return;
         }
+        let targets = if self.selection.is_empty() {
+            match self.selected() {
+                Some(Selected::Node(id)) => vec![id],
+                _ => return,
+            }
+        } else {
+            self.selection_items()
+        };
         self.confirm = Some(Confirm {
-            id,
+            targets,
             mode: mode.effective(),
         });
     }
@@ -427,53 +587,101 @@ impl App {
     /// Windows dialog.
     fn start_delete(&mut self, confirm: Confirm) {
         let Some(result) = &self.result else { return };
-        let path = result.tree.path(confirm.id);
+        let jobs: Vec<(NodeId, PathBuf)> = confirm
+            .targets
+            .iter()
+            .map(|&id| (id, result.tree.path(id)))
+            .collect();
         let verb = match confirm.mode {
             Mode::Recycle => "Moving to Recycle Bin",
             Mode::Permanent => "Deleting",
         };
-        self.notify(Level::Info, format!("{verb}: {}…", path.display()));
-        self.deleting = Some(confirm.id);
-        let (deleter, tx, generation) = (Arc::clone(&self.deleter), self.tx.clone(), self.scan_gen);
+        let what = match jobs.as_slice() {
+            [(_, path)] => path.display().to_string(),
+            _ => format!("{} items", jobs.len()),
+        };
+        self.notify(Level::Info, format!("{verb}: {what}…"));
+        self.deleting = true;
+        let (deleter, tx, generation, mode) = (
+            Arc::clone(&self.deleter),
+            self.tx.clone(),
+            self.scan_gen,
+            confirm.mode,
+        );
         self.exports.push(thread::spawn(move || {
-            let res = panic::catch_unwind(AssertUnwindSafe(|| deleter(&path, confirm.mode)))
-                .unwrap_or_else(|_| Err(io::Error::other("the delete crashed")));
-            let _ = tx.send(Msg::Deleted(generation, confirm.id, confirm.mode, res));
+            let results = jobs
+                .into_iter()
+                .map(|(id, path)| {
+                    let res = panic::catch_unwind(AssertUnwindSafe(|| deleter(&path, mode)))
+                        .unwrap_or_else(|_| Err(io::Error::other("the delete crashed")));
+                    (id, res)
+                })
+                .collect();
+            let _ = tx.send(Msg::Deleted(generation, mode, results));
         }));
     }
 
-    /// Apply a finished delete: take the node out of the tree, so no rescan is needed.
-    fn delete_done(&mut self, generation: u64, id: NodeId, mode: Mode, res: io::Result<()>) {
-        self.deleting = None;
+    /// Apply a finished delete: take the deleted nodes out of the tree, so no rescan is
+    /// needed. Failed items stay in the tree and in the selection.
+    fn delete_done(&mut self, generation: u64, mode: Mode, results: Vec<(NodeId, io::Result<()>)>) {
+        self.deleting = false;
         let Some(result) = &self.result else { return };
         // A rescan finished after the delete started: the ids belong to an older tree, and
         // the new scan already shows the disk as it is.
         let current_tree = generation == self.scan_gen && self.scan.is_none();
-        let (path, is_dir) = if current_tree {
-            let tree = &result.tree;
-            (tree.path(id).display().to_string(), tree.get(id).is_dir)
-        } else {
-            ("item".to_string(), false)
-        };
-        if let Err(e) = res {
-            let mut text = format!("Cannot delete {path}: {e}");
-            if is_dir && mode == Mode::Permanent {
-                text.push_str("\nPart of the folder may be gone. Press r to rescan.");
+        let tree = &result.tree;
+        let label = |id: NodeId| {
+            if current_tree {
+                tree.path(id).display().to_string()
+            } else {
+                "item".to_string()
             }
-            self.notify(Level::Error, text);
-            return;
+        };
+
+        let mut errors = Vec::new();
+        let mut done = Vec::new();
+        for (id, res) in results {
+            match res {
+                Ok(()) => done.push(id),
+                Err(e) => {
+                    let mut text = format!("Cannot delete {}: {e}", label(id));
+                    if current_tree && tree.get(id).is_dir && mode == Mode::Permanent {
+                        text.push_str("\nPart of the folder may be gone. Press r to rescan.");
+                    }
+                    errors.push(text);
+                }
+            }
         }
-        let done = match mode {
+        let verb = match mode {
             Mode::Recycle => "Moved to Recycle Bin",
             Mode::Permanent => "Deleted",
         };
-        self.notify(Level::Info, format!("{done}: {path}"));
-        if !current_tree {
+        let summary = match done.as_slice() {
+            [] => None,
+            [id] => Some(format!("{verb}: {}", label(*id))),
+            _ => Some(format!("{verb}: {} items", done.len())),
+        };
+        // A long batch could fail on every item; a toast per failure would fill the screen.
+        const SHOWN_ERRORS: usize = 3;
+        let more = errors.len().saturating_sub(SHOWN_ERRORS);
+        for text in errors.into_iter().take(SHOWN_ERRORS) {
+            self.notify(Level::Error, text);
+        }
+        if more > 0 {
+            self.notify(
+                Level::Error,
+                format!("{more} more item(s) could not be deleted."),
+            );
+        }
+        if let Some(text) = summary {
+            self.notify(Level::Info, text);
+        }
+        if !current_tree || done.is_empty() {
             return;
         }
 
-        let selected = match self.selected() {
-            Some(Selected::Node(s)) if s != id => Some(s),
+        let keep = match self.selected() {
+            Some(Selected::Node(s)) if !done.contains(&s) => Some(s),
             _ => None,
         };
         let old_cursor = self.cursor;
@@ -482,15 +690,20 @@ impl App {
             return;
         };
         let tree = &mut Arc::make_mut(result).tree;
-        let inside = tree.is_within(self.current, id);
-        let parent = tree.get(id).parent;
-        tree.remove(id);
-        if inside {
+        // Targets never nest, so at most one holds the folder on screen.
+        let holder = done.iter().find(|&&id| tree.is_within(self.current, id));
+        let new_current = holder.and_then(|&id| tree.get(id).parent);
+        self.selection
+            .retain(|&s| !done.iter().any(|&id| tree.is_within(s, id)));
+        for &id in &done {
+            tree.remove(id);
+        }
+        if let Some(parent) = new_current {
             // The folder on screen is gone; show the folder that held the deleted item.
-            self.current = parent.unwrap_or(Tree::ROOT);
+            self.current = parent;
             self.refresh(None);
-        } else if selected.is_some() {
-            self.refresh(selected);
+        } else if keep.is_some() {
+            self.refresh(keep);
         } else {
             // The deleted row was under the cursor: keep the cursor at the same place.
             self.refresh(None);
@@ -609,14 +822,8 @@ impl App {
     fn rescan(&mut self) {
         let Some(result) = &self.result else { return };
         let tree = &result.tree;
-        let mut names = Vec::new();
-        let mut id = self.current;
-        while let Some(parent) = tree.get(id).parent {
-            names.push(tree.get(id).name.to_string());
-            id = parent;
-        }
-        names.reverse();
-        self.restore = names;
+        self.restore = tree.names(self.current);
+        self.restore_sel = self.selection.iter().map(|&id| tree.names(id)).collect();
         self.start_scan();
     }
 
@@ -633,7 +840,7 @@ impl App {
                 Msg::ScanDone(g, result) if g == self.scan_gen => self.scan_done(result),
                 Msg::ScanDone(..) => {}
                 Msg::Notify(level, text) => self.notify(level, text),
-                Msg::Deleted(g, id, mode, res) => self.delete_done(g, id, mode, res),
+                Msg::Deleted(g, mode, results) => self.delete_done(g, mode, results),
             }
         }
         let now = Instant::now();
@@ -759,7 +966,7 @@ mod tests {
 
     fn wait_delete(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while app.deleting.is_some() {
+        while app.deleting {
             app.pump();
             assert!(Instant::now() < deadline, "delete did not finish");
             thread::sleep(Duration::from_millis(5));
@@ -768,6 +975,175 @@ mod tests {
 
     fn shift(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    fn selected_names(app: &App) -> Vec<String> {
+        let mut v: Vec<String> = app.selection.iter().map(|&id| name(app, id)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn space_selects_and_moves_down() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        // Root rows by disk size: many, big, top.dat, empty.
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(selected_names(&app), ["big", "many"]);
+        assert_eq!(selected_name(&app), "top.dat");
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(selected_names(&app), ["many"]);
+        // '..' cannot be selected.
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(selected_names(&app), ["many"]);
+    }
+
+    #[test]
+    fn selection_items_skip_nested() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        press(&mut app, KeyCode::Enter); // into 'many'
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // f0.txt
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter); // back to root
+        press(&mut app, KeyCode::Char(' ')); // many
+        assert_eq!(app.selection.len(), 2);
+        let items: Vec<String> = app
+            .selection_items()
+            .iter()
+            .map(|&id| name(&app, id))
+            .collect();
+        assert_eq!(items, ["many"]);
+    }
+
+    #[test]
+    fn delete_acts_on_selection() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let calls = recording_deleter(&mut app, None);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // big
+        press(&mut app, KeyCode::Char(' ')); // top.dat
+        // The cursor is on 'empty', which is not selected: Del still takes the selection.
+        press(&mut app, KeyCode::Delete);
+        assert_eq!(app.confirm().unwrap().targets.len(), 2);
+        press(&mut app, KeyCode::Char('y'));
+        wait_delete(&mut app);
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        let tree = &app.result().unwrap().tree;
+        assert_eq!(tree.get(Tree::ROOT).files, 10);
+        assert!(app.selection.is_empty());
+        assert_eq!(app.row_count(), 2);
+        assert_eq!(selected_name(&app), "empty");
+        assert!(toast_texts(&app).iter().any(|t| t.contains("2 items")));
+    }
+
+    #[test]
+    fn failed_items_stay_selected() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        app.deleter = Arc::new(|p: &Path, _| {
+            if p.ends_with("big") {
+                Err(io::Error::other("in use"))
+            } else {
+                Ok(())
+            }
+        });
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // big
+        press(&mut app, KeyCode::Char(' ')); // top.dat
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Char('y'));
+        wait_delete(&mut app);
+        assert_eq!(selected_names(&app), ["big"]);
+        assert_eq!(app.row_count(), 3);
+        let texts = toast_texts(&app);
+        assert!(texts.iter().any(|t| t.contains("in use")), "{texts:?}");
+    }
+
+    #[test]
+    fn deleting_a_folder_unselects_items_inside() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        recording_deleter(&mut app, None);
+        press(&mut app, KeyCode::Enter); // into 'many'
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // f0.txt
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char(' ')); // many
+        press(&mut app, KeyCode::Delete);
+        assert_eq!(app.confirm().unwrap().targets.len(), 1);
+        press(&mut app, KeyCode::Char('y'));
+        wait_delete(&mut app);
+        assert!(app.selection.is_empty());
+    }
+
+    #[test]
+    fn selection_view_keys() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let calls = recording_deleter(&mut app, None);
+        press(&mut app, KeyCode::Char('v'));
+        assert!(app.selection_view().is_none());
+        assert!(
+            toast_texts(&app)
+                .iter()
+                .any(|t| t.contains("Nothing selected"))
+        );
+
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char(' ')); // many, big, top.dat
+        }
+        press(&mut app, KeyCode::Char('v'));
+        assert_eq!(app.selection_view(), Some(0));
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.selection_view(), Some(2));
+        // Space unselects the item under the cursor (top.dat, the smallest).
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(selected_names(&app), ["big", "many"]);
+        assert_eq!(app.selection_view(), Some(1));
+        // Keys of the main view do nothing here.
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.metric, Metric::Disk);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.selection_view().is_none());
+
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Delete);
+        assert!(app.selection_view().is_none());
+        assert_eq!(app.confirm().unwrap().targets.len(), 2);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(calls.lock().unwrap().is_empty());
+
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.selection.is_empty());
+        assert!(app.selection_view().is_none());
+    }
+
+    #[test]
+    fn rescan_keeps_selection_by_path() {
+        let out = tempfile::tempdir().unwrap();
+        let mut app = app_with(deep_tree(true), out.path());
+        press(&mut app, KeyCode::Char(' ')); // a
+        press(&mut app, KeyCode::Enter); // into a; the cursor lands on b
+        press(&mut app, KeyCode::Char(' ')); // a/b
+        app.scanner = scan_fn(|_, _| Ok(deep_tree(true)));
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert_eq!(selected_names(&app), ["a", "b"]);
+
+        // 'b' is gone after this scan: it drops out of the selection with a warning.
+        app.scanner = scan_fn(|_, _| Ok(deep_tree(false)));
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert_eq!(selected_names(&app), ["a"]);
+        assert!(
+            toast_texts(&app)
+                .iter()
+                .any(|t| t.contains("1 selected item(s)"))
+        );
     }
 
     #[test]
