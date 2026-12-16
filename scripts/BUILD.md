@@ -35,6 +35,11 @@ cargo run -- .                   # opens the TUI on the current folder
 cargo run -- D:\data --export data.html     # no TUI: scan and write the report
 ```
 
+GitHub Actions runs the format, clippy and test commands on Windows and Linux for
+every pull request, and a type check for macOS (`.github/workflows/ci.yml`).
+`audit.yml` checks `Cargo.lock` for security advisories when it changes, and
+weekly.
+
 Quit the TUI with `q` or `Ctrl+C`. If it crashes and leaves the terminal in
 raw mode, run `reset` on Linux or macOS; on Windows, close the tab.
 
