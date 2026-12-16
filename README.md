@@ -95,6 +95,10 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
   On Windows this covers every link-type reparse point, including WSL-style symlinks
   (`IO_REPARSE_TAG_LX_SYMLINK`). The Python version counted those as 0-byte files, so its file
   count can be slightly higher; byte totals are the same.
+- Items whose name ends in a dot or space (Windows), or has characters that are not valid Unicode,
+  cannot be deleted from rdirstat, and neither can items inside such a folder. The path could
+  point to a different item. On Windows, a folder `foo.` next to `foo` also shows the contents of
+  `foo`.
 - Hard links are counted once per link, so a file with 3 links counts 3 times.
 - Folders that cannot be read show in red with `!`; their totals are partial. Run elevated for
   full system-drive totals.

@@ -577,6 +577,20 @@ impl App {
         } else {
             self.selection_items()
         };
+        // Refuse the whole batch before the dialog, so nothing is half done.
+        let Some(result) = &self.result else { return };
+        let refused = targets
+            .iter()
+            .map(|&id| result.tree.path(id))
+            .find_map(|p| delete::check_path(&p).err().map(|e| (p, e)));
+        if let Some((path, e)) = refused {
+            let mut text = format!("Cannot delete {}:\n{e}.", path.display());
+            if targets.len() > 1 {
+                text.push_str("\nNothing was deleted. Press v to unselect this item.");
+            }
+            self.notify(Level::Error, text);
+            return;
+        }
         self.confirm = Some(Confirm {
             targets,
             mode: mode.effective(),
@@ -1039,6 +1053,26 @@ mod tests {
         assert_eq!(app.row_count(), 2);
         assert_eq!(selected_name(&app), "empty");
         assert!(toast_texts(&app).iter().any(|t| t.contains("2 items")));
+    }
+
+    #[test]
+    fn unsafe_name_refuses_the_whole_selection() {
+        let mut res = sample_tree();
+        let top = res.tree.find_names(&["top.dat".to_string()]).unwrap();
+        res.tree.get_mut(top).name = "caf\u{fffd}.dat".into();
+        // `app_with` sets a deleter that panics, so a delete that starts fails the test.
+        let mut app = app_with(res, Path::new("."));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' ')); // big
+        press(&mut app, KeyCode::Char(' ')); // the unsafe name
+        press(&mut app, KeyCode::Delete);
+        assert!(app.confirm().is_none());
+        assert_eq!(app.selection.len(), 2);
+        let texts = toast_texts(&app);
+        assert!(
+            texts.iter().any(|t| t.contains("Nothing was deleted")),
+            "{texts:?}"
+        );
     }
 
     #[test]
