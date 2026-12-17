@@ -5,6 +5,9 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- Fix: a rescan during a delete could leave the deleted items in the list and in the totals. `r`
+  is now refused until the delete is finished.
+
 ## 0.1.2 (2026-12-15)
 
 - Fix: delete could remove a different item than the one shown, when the name ends in a dot or
