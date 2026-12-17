@@ -72,6 +72,9 @@ If you quit during a delete, rdirstat waits until it is finished and then prints
 
 Esc cancels a running scan. Exports are named `rdirstat-YYYYMMDD-HHMMSS.svg` / `.html`.
 
+Exit codes: 0 for success or a cancelled scan, 1 if the scan or the `--export` file failed, 2 for
+wrong arguments.
+
 ## HTML report
 
 One `.html` file, no CDN or network access, so it opens the same way offline and years later.

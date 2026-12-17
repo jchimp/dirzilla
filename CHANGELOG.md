@@ -9,6 +9,9 @@ release notes. Add new notes under `## Unreleased`.
   is now refused until the delete is finished.
 - Fix: quitting during a delete waited without a message and lost any errors. rdirstat now says
   that it is waiting, and prints the errors when the delete ends.
+- Fix: a rescan that failed, for example because the disk was unplugged, closed rdirstat. It now
+  shows the error and keeps the previous results.
+- Fix: rdirstat returned exit code 0 when the first scan failed. It now returns 1.
 
 ## 0.1.2 (2026-12-15)
 
