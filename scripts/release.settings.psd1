@@ -17,11 +17,6 @@
     # notes. Set to '' to turn this off and let GitHub generate the notes.
     ChangelogFile = 'CHANGELOG.md'
 
-    # The NAS share -Ship copies releases to. Each version lands in its own
-    # folder, <NasRoot>\<ProjectName>\<version>\. Use a UNC path: a mapped
-    # drive letter is not visible from an elevated shell. '' turns -Ship off.
-    NasRoot = ''
-
     # The binary to ship, as cargo names it ([[bin]] name, or the package
     # name). '' means the only binary in the workspace; with more than one,
     # the release stops and lists them.
