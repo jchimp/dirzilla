@@ -4,6 +4,7 @@
 //! injected scan result. Background work (scan, HTML export) runs on threads that report back
 //! through a channel; [`App::pump`] applies those messages on the UI thread.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io;
@@ -66,6 +67,17 @@ fn stamp() -> String {
     jiff::ZonedDateTime::now()
         .strftime("%Y%m%d-%H%M%S")
         .to_string()
+}
+
+/// Error for a worker that panicked. Keeps the panic text, because the panic hook prints
+/// nothing for workers while the UI is up.
+fn crashed(what: &str, payload: Box<dyn Any + Send>) -> io::Error {
+    let text = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no details");
+    io::Error::other(format!("{what} crashed: {text}"))
 }
 
 /// Scans `root`. Same shape as [`scanner::scan`], so tests can swap in a fake.
@@ -635,7 +647,7 @@ impl App {
                 .into_iter()
                 .map(|(id, path)| {
                     let res = panic::catch_unwind(AssertUnwindSafe(|| deleter(&path, mode)))
-                        .unwrap_or_else(|_| Err(io::Error::other("the delete crashed")));
+                        .unwrap_or_else(|p| Err(crashed("the delete", p)));
                     (id, res)
                 })
                 .collect();
@@ -770,7 +782,10 @@ impl App {
             self.tx.clone(),
         );
         self.exports.push(thread::spawn(move || {
-            let path = match exporter(&result, &out, DEFAULT_MAX_NODES) {
+            let write = || exporter(&result, &out, DEFAULT_MAX_NODES);
+            let written = panic::catch_unwind(AssertUnwindSafe(write))
+                .unwrap_or_else(|p| Err(crashed("the export", p)));
+            let path = match written {
                 Ok(p) => p,
                 Err(e) => {
                     let _ = tx.send(Msg::Notify(Level::Error, format!("Export failed: {e}")));
@@ -860,7 +875,7 @@ impl App {
             };
             // Without this, a scanner panic would leave the modal up forever.
             let result = panic::catch_unwind(AssertUnwindSafe(run))
-                .unwrap_or_else(|_| Err(ScanError::Io(io::Error::other("the scanner crashed"))));
+                .unwrap_or_else(|p| Err(ScanError::Io(crashed("the scanner", p))));
             let _ = tx.send(Msg::ScanDone(generation, result));
         });
     }
@@ -1679,6 +1694,33 @@ mod tests {
         let msg = app.take_exit_error().unwrap();
         assert!(msg.starts_with("cannot scan "), "{msg}");
         assert!(msg.ends_with(": boom"), "{msg}");
+    }
+
+    #[test]
+    fn worker_panics_become_errors() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        app.scanner = scan_fn(|_, _| panic!("bad scan"));
+        app.exporter = export_fn(|_, _, _| panic!("bad export {}", 7));
+        app.deleter = Arc::new(|_: &Path, _| panic!("bad delete"));
+
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Delete);
+        confirm_yes(&mut app);
+        app.wait_exports();
+        app.pump();
+
+        assert!(!app.should_quit());
+        assert_eq!(app.row_count(), 4);
+        let texts = toast_texts(&app);
+        for want in [
+            "the scanner crashed: bad scan",
+            "the export crashed: bad export 7",
+            "the delete crashed: bad delete",
+        ] {
+            assert!(texts.iter().any(|t| t.contains(want)), "{want}: {texts:?}");
+        }
     }
 
     #[test]

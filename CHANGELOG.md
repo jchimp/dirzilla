@@ -12,6 +12,8 @@ release notes. Add new notes under `## Unreleased`.
 - Fix: a rescan that failed, for example because the disk was unplugged, closed rdirstat. It now
   shows the error and keeps the previous results.
 - Fix: rdirstat returned exit code 0 when the first scan failed. It now returns 1.
+- Fix: a crash in a background scan, export or delete broke the screen while rdirstat kept
+  running. It now shows the crash as an error and the screen stays intact.
 
 ## 0.1.2 (2026-12-15)
 
