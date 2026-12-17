@@ -51,7 +51,7 @@ at most 8. The result is the same for every value; only the speed changes.
 | m | cycle size on disk → apparent size → file count |
 | s | save SVG screenshot of the current view |
 | e | export HTML report (whole scan, not just the current folder) and open it |
-| r | rescan, stays in the same folder |
+| r | rescan, stays in the same folder (not while a delete runs) |
 | Space | select or unselect the row, then move down |
 | v | show the selection: Space unselects, `c` clears all, Del deletes all, Esc closes |
 | Del | move to the Recycle Bin: the selection if anything is selected, else the row (asks first; `y` confirms) |

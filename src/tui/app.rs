@@ -640,8 +640,8 @@ impl App {
     fn delete_done(&mut self, generation: u64, mode: Mode, results: Vec<(NodeId, io::Result<()>)>) {
         self.deleting = false;
         let Some(result) = &self.result else { return };
-        // A rescan finished after the delete started: the ids belong to an older tree, and
-        // the new scan already shows the disk as it is.
+        // `rescan` is refused during a delete, so the ids always match. Checked all the same:
+        // ids from another tree would take out the wrong nodes.
         let current_tree = generation == self.scan_gen && self.scan.is_none();
         let tree = &result.tree;
         let label = |id: NodeId| {
@@ -834,6 +834,12 @@ impl App {
     }
 
     fn rescan(&mut self) {
+        // The scan could read a folder before the delete reaches it. The new tree would then
+        // show items that are gone, and `delete_done` could not match its ids to take them out.
+        if self.deleting {
+            self.notify(Level::Warning, "A delete is still running.");
+            return;
+        }
         let Some(result) = &self.result else { return };
         let tree = &result.tree;
         self.restore = tree.names(self.current);
@@ -1291,6 +1297,38 @@ mod tests {
         wait_delete(&mut app);
         assert_eq!(app.current(), Tree::ROOT);
         assert_eq!(app.row_count(), 3);
+    }
+
+    #[test]
+    fn rescan_is_refused_while_deleting() {
+        // `app_with` sets a scanner that panics; no scan may start before the delete ends.
+        let mut app = app_with(sample_tree(), Path::new("."));
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let g = Arc::clone(&gate);
+        app.deleter = Arc::new(move |_: &Path, _| {
+            drop(g.lock().unwrap());
+            Ok(())
+        });
+        press(&mut app, KeyCode::Delete); // many
+        confirm_yes(&mut app);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.scan_view().is_none());
+        assert!(
+            toast_texts(&app)
+                .iter()
+                .any(|t| t.contains("still running"))
+        );
+        drop(held);
+        wait_delete(&mut app);
+        assert_eq!(app.row_count(), 3);
+        assert_eq!(app.result().unwrap().tree.get(Tree::ROOT).files, 3);
+
+        // Rescan works again.
+        app.scanner = scan_fn(|_, _| Ok(sample_tree()));
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert_eq!(app.row_count(), 4);
     }
 
     #[test]
