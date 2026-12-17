@@ -4,7 +4,9 @@ pub mod app;
 pub mod svg;
 pub mod ui;
 
+use std::panic;
 use std::path::PathBuf;
+use std::thread;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
@@ -32,6 +34,7 @@ pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<O
             return Err(e);
         }
     };
+    ignore_worker_panics();
     app.start_scan();
     let outcome = event_loop(&mut terminal, &mut app);
     ratatui::restore();
@@ -49,6 +52,21 @@ pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<O
         Some(e) => Err(std::io::Error::other(e)),
         None => Ok(app.take_exit_message()),
     }
+}
+
+/// Run the panic hook only for panics on this thread, the UI thread.
+///
+/// The app catches worker panics, shows them as errors and keeps running. The hook from
+/// `try_init` would still run first: it leaves the alternate screen and raw mode, and the panic
+/// text lands on top of the UI.
+fn ignore_worker_panics() {
+    let ui = thread::current().id();
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if thread::current().id() == ui {
+            hook(info);
+        }
+    }));
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
