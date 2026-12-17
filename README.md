@@ -68,6 +68,8 @@ Bin, so Del also deletes permanently and asks for `Shift+Y`. Links and junctions
 If an item cannot go to the Recycle Bin (too big, network drive), Windows asks before it deletes
 it permanently.
 
+If you quit during a delete, rdirstat waits until it is finished and then prints any errors.
+
 Esc cancels a running scan. Exports are named `rdirstat-YYYYMMDD-HHMMSS.svg` / `.html`.
 
 ## HTML report
