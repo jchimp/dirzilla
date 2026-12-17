@@ -185,6 +185,8 @@ pub struct App {
 
     quit: bool,
     exit_message: Option<String>,
+    /// Why the app had to quit. Set only when there is nothing to show.
+    exit_error: Option<String>,
 }
 
 impl App {
@@ -225,6 +227,7 @@ impl App {
             exports: Vec::new(),
             quit: false,
             exit_message: None,
+            exit_error: None,
         }
     }
 
@@ -303,6 +306,11 @@ impl App {
     /// Message to print after the terminal is restored.
     pub fn take_exit_message(&mut self) -> Option<String> {
         self.exit_message.take()
+    }
+
+    /// The failure that made the app quit, if any.
+    pub fn take_exit_error(&mut self) -> Option<String> {
+        self.exit_error.take()
     }
 
     /// True when a ".." row leads to the parent.
@@ -909,9 +917,16 @@ impl App {
             Err(ScanError::Cancelled) => {
                 self.notify(Level::Info, "Rescan cancelled; showing previous results.");
             }
-            Err(e) => {
-                self.exit_message = Some(format!("Cannot scan {}: {e}", self.root.display()));
+            Err(e) if self.result.is_none() => {
+                self.exit_error = Some(format!("cannot scan {}: {e}", self.root.display()));
                 self.quit = true;
+            }
+            // For example, the disk was unplugged. The old results are still worth reading.
+            Err(e) => {
+                self.notify(
+                    Level::Error,
+                    format!("Rescan failed: {e}\nShowing previous results."),
+                );
             }
         }
     }
@@ -1659,9 +1674,31 @@ mod tests {
         app.start_scan();
         wait_scan(&mut app);
         assert!(app.should_quit());
-        let msg = app.take_exit_message().unwrap();
-        assert!(msg.starts_with("Cannot scan "), "{msg}");
+        // An error, not a message: the exit code depends on it.
+        assert_eq!(app.take_exit_message(), None);
+        let msg = app.take_exit_error().unwrap();
+        assert!(msg.starts_with("cannot scan "), "{msg}");
         assert!(msg.ends_with(": boom"), "{msg}");
+    }
+
+    #[test]
+    fn failed_rescan_keeps_results() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        press(&mut app, KeyCode::Char(' ')); // many
+        app.scanner = scan_fn(|p, _| Err(ScanError::NotADirectory(p.to_path_buf())));
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert!(!app.should_quit());
+        assert_eq!(app.take_exit_error(), None);
+        assert_eq!(app.row_count(), 4);
+        assert_eq!(selected_names(&app), ["many"]);
+        let texts = toast_texts(&app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Rescan failed: not a folder")),
+            "{texts:?}"
+        );
     }
 
     #[test]

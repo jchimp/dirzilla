@@ -19,7 +19,7 @@ const POLL: Duration = Duration::from_millis(50);
 /// Exports (`s`, `e`) go to `out_dir`. Scans and rescans read `threads` folders at a time.
 ///
 /// Returns a message to print on stderr after the terminal is restored, if any
-/// (for example "Scan cancelled." or "Cannot scan X: ...").
+/// (for example "Scan cancelled."). A first scan that fails is an error.
 pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<Option<String>> {
     let mut app = App::new(root, out_dir);
     app.threads = threads;
@@ -44,7 +44,11 @@ pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<O
     for problem in app.finish() {
         eprintln!("rdirstat: {problem}");
     }
-    outcome.map(|()| app.take_exit_message())
+    outcome?;
+    match app.take_exit_error() {
+        Some(e) => Err(std::io::Error::other(e)),
+        None => Ok(app.take_exit_message()),
+    }
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
