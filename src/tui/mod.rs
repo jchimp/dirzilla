@@ -37,7 +37,13 @@ pub fn run(root: PathBuf, out_dir: PathBuf, threads: usize) -> std::io::Result<O
     ratatui::restore();
     // Stops a scan that is still running; harmless when it is done.
     app.request_quit();
-    app.wait_exports();
+    // Without a message the prompt looks dead, and Ctrl+C would cut the delete short.
+    if let Some(text) = app.pending_work() {
+        eprintln!("{text}");
+    }
+    for problem in app.finish() {
+        eprintln!("rdirstat: {problem}");
+    }
     outcome.map(|()| app.take_exit_message())
 }
 

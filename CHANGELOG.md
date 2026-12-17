@@ -7,6 +7,8 @@ release notes. Add new notes under `## Unreleased`.
 
 - Fix: a rescan during a delete could leave the deleted items in the list and in the totals. `r`
   is now refused until the delete is finished.
+- Fix: quitting during a delete waited without a message and lost any errors. rdirstat now says
+  that it is waiting, and prints the errors when the delete ends.
 
 ## 0.1.2 (2026-12-15)
 

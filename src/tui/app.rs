@@ -660,7 +660,10 @@ impl App {
                 Err(e) => {
                     let mut text = format!("Cannot delete {}: {e}", label(id));
                     if current_tree && tree.get(id).is_dir && mode == Mode::Permanent {
-                        text.push_str("\nPart of the folder may be gone. Press r to rescan.");
+                        text.push_str("\nPart of the folder may be gone.");
+                        if !self.quit {
+                            text.push_str(" Press r to rescan.");
+                        }
                     }
                     errors.push(text);
                 }
@@ -779,7 +782,35 @@ impl App {
         }));
     }
 
-    /// Wait for running exports, so quitting never leaves a half-written report.
+    /// What quitting has to wait for, as a line to print once the terminal is restored.
+    pub fn pending_work(&self) -> Option<&'static str> {
+        if self.exports.iter().all(|h| h.is_finished()) {
+            None
+        } else if self.deleting {
+            Some(
+                "Waiting for the delete to finish. Stopping it now can leave a folder half deleted.",
+            )
+        } else {
+            Some("Waiting for the HTML report to be written.")
+        }
+    }
+
+    /// Wait for background work after the last frame, and return the problems it reported.
+    /// Nobody would see them otherwise: the screen that shows toasts is gone.
+    pub fn finish(&mut self) -> Vec<String> {
+        // These were on screen already.
+        self.toasts.clear();
+        self.wait_exports();
+        self.pump();
+        self.toasts
+            .drain(..)
+            .filter(|t| t.level != Level::Info)
+            .map(|t| t.text)
+            .collect()
+    }
+
+    /// Wait for running exports and deletes, so quitting never leaves a half-written report or
+    /// a half-deleted folder.
     pub fn wait_exports(&mut self) {
         for h in self.exports.drain(..) {
             let _ = h.join();
@@ -1329,6 +1360,43 @@ mod tests {
         press(&mut app, KeyCode::Char('r'));
         wait_scan(&mut app);
         assert_eq!(app.row_count(), 4);
+    }
+
+    #[test]
+    fn quit_waits_for_delete_and_reports_errors() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        assert_eq!(app.pending_work(), None);
+        let (open_gate, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        app.deleter = Arc::new(move |_: &Path, _| {
+            let _ = gate.lock().unwrap().recv();
+            Err(io::Error::other("access denied"))
+        });
+        app.handle_key(shift(KeyCode::Delete)); // many
+        confirm_yes(&mut app);
+        app.notify(Level::Error, "already on screen");
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.should_quit());
+        assert!(app.pending_work().unwrap().contains("delete"));
+
+        open_gate.send(()).unwrap();
+        let problems = app.finish();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("access denied"));
+        assert!(problems[0].contains("Part of the folder may be gone"));
+        // There is no app left to press it in.
+        assert!(!problems[0].contains("Press r"));
+        assert_eq!(app.pending_work(), None);
+    }
+
+    #[test]
+    fn quit_after_good_delete_reports_nothing() {
+        let mut app = app_with(sample_tree(), Path::new("."));
+        recording_deleter(&mut app, None);
+        press(&mut app, KeyCode::Delete);
+        confirm_yes(&mut app);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.finish().is_empty());
     }
 
     #[test]
