@@ -39,8 +39,9 @@ pub fn render_html(result: &ScanResult, max_nodes: usize) -> String {
         ",\"generated\":\"{generated}\",\"errors\":{},\"elapsed\":{elapsed},\"maxNodes\":{max_nodes}}}",
         result.errors
     );
-    // "</" inside a <script> block would end it early; "<\/" is the same string to JSON.
-    let payload = data.replace("</", "<\\/");
+    // Inside a <script> block "</script" ends it early, and "<!--<script" hides the real end
+    // tag. "\u003c" is the same character to JSON, and "<" only occurs inside its strings.
+    let payload = data.replace('<', "\\u003c");
     let title = escape_html(&tree.get(Tree::ROOT).name);
 
     // Fill each placeholder once, at its place in the template, so a file name that contains
@@ -356,6 +357,17 @@ mod tests {
             .find(|n| n.starts_with('<'))
             .unwrap();
         assert!(name.starts_with("</script>"));
+    }
+
+    #[test]
+    fn script_comment_is_escaped() {
+        let mut res = sample_tree();
+        let top = tree_child(&res.tree, "top.dat");
+        res.tree.get_mut(top).name = "<!--<script>".into();
+        let html = render_html(&res, DEFAULT_MAX_NODES);
+        assert!(!html.contains("<!--<script"));
+        let data = payload(&html);
+        assert!(kids(&data["root"]).iter().any(|c| c[0] == "<!--<script>"));
     }
 
     #[test]

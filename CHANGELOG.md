@@ -14,6 +14,10 @@ release notes. Add new notes under `## Unreleased`.
 - Fix: rdirstat returned exit code 0 when the first scan failed. It now returns 1.
 - Fix: a crash in a background scan, export or delete broke the screen while rdirstat kept
   running. It now shows the crash as an error and the screen stays intact.
+- `--export` checks that its folder exists before the scan starts, not after.
+- Fix: `--max-nodes` had no effect on the report from the `e` key.
+- Fix: the HTML report was blank if a file name contained `<!--<script`. Windows does not allow
+  such names.
 
 ## 0.1.2 (2026-12-15)
 
