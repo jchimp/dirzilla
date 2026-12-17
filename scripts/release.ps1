@@ -45,8 +45,9 @@
 
 .PARAMETER Ship
     Copy the release files and their .sha256 sidecars to
-    <NasRoot>\<ProjectName>\<version>\ and check each copy's hash. Set
-    NasRoot in release.settings.psd1 first. Without -Tag or -Publish, a
+    <share>\<ProjectName>\<version>\ and check each copy's hash. The value is
+    the NAS share, such as -Ship '\\nas\releases'. It is given here, not in
+    release.settings.psd1, so no host name is committed. Without -Tag or -Publish, a
     build that already exists for this version is copied as it is, with no
     rebuild. -Force replaces a version folder already on the NAS.
 
@@ -93,11 +94,11 @@
     Release the version that is already committed.
 
 .EXAMPLE
-    .\scripts\release.ps1 -Ship -Apply
+    .\scripts\release.ps1 -Ship '\\nas\releases' -Apply
     Copy this version's build to the NAS. Builds it first only if needed.
 
 .EXAMPLE
-    .\scripts\release.ps1 -Publish -Ship -Apply
+    .\scripts\release.ps1 -Publish -Ship '\\nas\releases' -Apply
     Release on GitHub, then copy the same files to the NAS.
 #>
 [CmdletBinding()]
@@ -116,10 +117,13 @@ param(
     # Implies -Tag. Needs the gh CLI, authenticated.
     [switch] $Publish,
 
-    # Copy the release assets to <NasRoot>\<ProjectName>\<version>\. Combines
-    # with -Publish. Alone, it ships the artifacts already built for this
-    # version and only builds when there are none.
-    [switch] $Ship,
+    # Copy the release assets to <Ship>\<ProjectName>\<version>\, where the
+    # value is the NAS share, such as -Ship '\\nas\releases'. The share is
+    # given here and not in release.settings.psd1, so an internal host name is
+    # never committed to a repo that may be public. Combines with -Publish.
+    # Alone, it ships the artifacts already built for this version and only
+    # builds when there are none.
+    [string] $Ship,
 
     # Actually do the work. Without it this is a rehearsal that writes nothing.
     [switch] $Apply,
@@ -175,7 +179,6 @@ $SettingsSchema = @(
     @{ Name = 'ProjectName';      Type = 'string' }
     @{ Name = 'VersionFile';      Type = 'string' }
     @{ Name = 'ChangelogFile';    Type = 'string';   Default = '' }
-    @{ Name = 'NasRoot';          Type = 'string';   Default = '' }
     @{ Name = 'BinName';          Type = 'string';   Default = '' }
     @{ Name = 'Targets';          Type = 'string[]' }
     @{ Name = 'CargoArgs';        Type = 'string[]'; Default = @() }
@@ -208,8 +211,8 @@ function Import-ReleaseSettings {
         reports everything at once.
 
         A misspelled key is an error, not a silently ignored extra: with inline
-        variables, '$NassRoot = ...' made an unused variable and -Ship quietly
-        had no share.
+        variables, a misspelled name made an unused variable and the option
+        it meant to set quietly kept its default.
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -227,9 +230,20 @@ function Import-ReleaseSettings {
     $known = @{}
     foreach ($s in $Schema) { $known[$s.Name] = $s }
 
+    # Keys that were settings once. Each gets its own message, so a repo that
+    # takes a template update learns what to do instead of seeing "unknown".
+    $removed = @{
+        NasRoot = ("NasRoot is no longer a setting: a share name in a committed file " +
+                   "leaks an internal host name. Delete it from this file and give the " +
+                   "share on the command line instead: -Ship '\\nas\releases'.")
+    }
+
     $problems = New-Object System.Collections.Generic.List[string]
     foreach ($key in $data.Keys) {
-        if (-not $known.ContainsKey($key)) {
+        if ($removed.ContainsKey($key)) {
+            $problems.Add($removed[$key])
+        }
+        elseif (-not $known.ContainsKey($key)) {
             $problems.Add("Unknown setting '$key'. Check the spelling. This template accepts: " +
                           (($Schema | ForEach-Object { $_.Name }) -join ', ') + '.')
         }
@@ -1367,9 +1381,9 @@ function Publish-Release {
 function Get-NasReleaseDir {
     param([Parameter(Mandatory)][string]$ReleaseVersion)
 
-    # A rehearsal still reaches the ship step with $NasRoot unset; preflight
-    # has already reported that, so name the gap rather than crash on it.
-    $base = if ($NasRoot) { $NasRoot } else { '<$NasRoot not set>' }
+    # A rehearsal still reaches the ship step with no share; preflight has
+    # already reported that, so name the gap rather than crash on it.
+    $base = if ($NasRoot) { $NasRoot } else { '<-Ship share not set>' }
     return Join-Path (Join-Path $base $ProjectName) $ReleaseVersion
 }
 
@@ -1387,11 +1401,10 @@ function Assert-NasReady {
     $problems = [System.Collections.Generic.List[string]]::new()
 
     if (-not $NasRoot) {
-        $problems.Add("-Ship needs a NAS share. Set NasRoot in release.settings.psd1, " +
-                      "for example: NasRoot = '\\nas\releases'")
+        $problems.Add("-Ship needs the NAS share as its value, for example: -Ship '\\nas\releases'")
     }
     elseif (-not [System.IO.Path]::IsPathRooted($NasRoot)) {
-        $problems.Add("`$NasRoot is '$NasRoot'. It must be an absolute path, such as \\nas\releases.")
+        $problems.Add("-Ship is '$NasRoot'. It must be an absolute path, such as \\nas\releases.")
     }
     # Not Test-Path: on PS 5.1 it throws "network path was not found" for an
     # unreachable server instead of returning false, which ends a rehearsal
@@ -1465,7 +1478,7 @@ function Find-ExistingAssets {
 
 function Copy-ReleaseToNas {
     <#
-        Copies the assets into <NasRoot>\<ProjectName>\<version>\ and checks
+        Copies the assets into <share>\<ProjectName>\<version>\ and checks
         each copy against its .sha256.
 
         The files go to a temporary folder beside the target first, and that
@@ -2082,6 +2095,13 @@ function Get-ReleaseArtifacts {
 
 # -Publish is -Tag plus the remote half.
 if ($Publish) { $Tag = $true }
+
+# -Ship carries the share. An empty value would read as "no -Ship" and the
+# copy would be skipped without a word, so it stops here instead.
+if ($PSBoundParameters.ContainsKey('Ship') -and [string]::IsNullOrWhiteSpace($Ship)) {
+    throw "-Ship needs the NAS share as its value, for example: -Ship '\\nas\releases'"
+}
+$NasRoot = $Ship
 
 # -Ship without -Tag may copy a build that already exists rather than make a
 # new one, so build-first-ship-later needs no -Force rebuild. With -Tag the
