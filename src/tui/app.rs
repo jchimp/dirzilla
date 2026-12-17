@@ -978,6 +978,15 @@ mod tests {
         calls
     }
 
+    /// Press the key the open confirm dialog asks for. It differs by system: off Windows every
+    /// delete is permanent, so a plain `y` cancels.
+    fn confirm_yes(app: &mut App) {
+        match app.confirm().expect("confirm dialog").mode {
+            Mode::Recycle => press(app, KeyCode::Char('y')),
+            Mode::Permanent => app.handle_key(shift(KeyCode::Char('Y'))),
+        }
+    }
+
     fn wait_delete(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.deleting {
@@ -1044,7 +1053,7 @@ mod tests {
         // The cursor is on 'empty', which is not selected: Del still takes the selection.
         press(&mut app, KeyCode::Delete);
         assert_eq!(app.confirm().unwrap().targets.len(), 2);
-        press(&mut app, KeyCode::Char('y'));
+        confirm_yes(&mut app);
         wait_delete(&mut app);
         assert_eq!(calls.lock().unwrap().len(), 2);
         let tree = &app.result().unwrap().tree;
@@ -1089,7 +1098,7 @@ mod tests {
         press(&mut app, KeyCode::Char(' ')); // big
         press(&mut app, KeyCode::Char(' ')); // top.dat
         press(&mut app, KeyCode::Delete);
-        press(&mut app, KeyCode::Char('y'));
+        confirm_yes(&mut app);
         wait_delete(&mut app);
         assert_eq!(selected_names(&app), ["big"]);
         assert_eq!(app.row_count(), 3);
@@ -1109,7 +1118,7 @@ mod tests {
         press(&mut app, KeyCode::Char(' ')); // many
         press(&mut app, KeyCode::Delete);
         assert_eq!(app.confirm().unwrap().targets.len(), 1);
-        press(&mut app, KeyCode::Char('y'));
+        confirm_yes(&mut app);
         wait_delete(&mut app);
         assert!(app.selection.is_empty());
     }
@@ -1206,7 +1215,7 @@ mod tests {
         press(&mut app, KeyCode::Down);
         assert_eq!(selected_name(&app), "top.dat");
         press(&mut app, KeyCode::Delete);
-        press(&mut app, KeyCode::Char('y'));
+        confirm_yes(&mut app);
         wait_delete(&mut app);
 
         let calls = calls.lock().unwrap();
@@ -1275,7 +1284,7 @@ mod tests {
             Ok(())
         });
         press(&mut app, KeyCode::Delete);
-        press(&mut app, KeyCode::Char('y'));
+        confirm_yes(&mut app);
         press(&mut app, KeyCode::Enter);
         assert_eq!(name(&app, app.current()), "many");
         drop(held);
