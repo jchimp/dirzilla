@@ -5,6 +5,8 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+## 0.1.2 (2026-12-15)
+
 - Fix: delete could remove a different item than the one shown, when the name ends in a dot or
   space (Windows) or is not valid Unicode. For example, deleting `data.` removed `data`. rdirstat
   now refuses to delete such items, and items inside such folders.
