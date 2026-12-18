@@ -1,6 +1,8 @@
 //! Walk a folder tree and build a [`Tree`] with rolled-up totals.
 
 use std::any::Any;
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, ReadDir};
 use std::io;
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::disksize::{DiskSizeFn, make_disk_size_fn};
 use crate::model::{Node, NodeId, Tree};
+use crate::paths::{display_path, exact_path};
 
 /// Snapshot sent to the progress callback.
 #[derive(Debug, Clone)]
@@ -110,15 +113,52 @@ pub fn scan(root: &Path, opts: ScanOptions<'_>) -> Result<ScanResult, ScanError>
     scan_with(root, opts, |p| fs::read_dir(p))
 }
 
+/// The name of an entry: text to show, plus the real name when the text cannot hold it.
+struct Name {
+    text: Box<str>,
+    /// Set only for a name that is not valid Unicode; see [`Tree::set_raw_name`].
+    raw: Option<OsString>,
+}
+
+impl Name {
+    fn new(name: &OsStr) -> Name {
+        match name.to_string_lossy() {
+            Cow::Borrowed(text) => Name {
+                text: text.into(),
+                raw: None,
+            },
+            Cow::Owned(text) => Name {
+                text: text.into(),
+                raw: Some(name.to_owned()),
+            },
+        }
+    }
+}
+
+/// Add `node` under `parent` with `name`.
+fn add_entry(tree: &mut Tree, parent: NodeId, name: Name, node: Node) -> NodeId {
+    let id = tree.add_child(
+        parent,
+        Node {
+            name: name.text,
+            ..node
+        },
+    );
+    if let Some(raw) = name.raw {
+        tree.set_raw_name(id, raw);
+    }
+    id
+}
+
 /// One entry of a folder listing, as read by a worker.
 enum Entry {
     /// Symlink or junction: listed, never followed.
-    Link(Box<str>),
-    Dir(Box<str>, PathBuf),
+    Link(Name),
+    Dir(Name, PathBuf),
     /// Folder on another file system, not entered.
-    OtherFs(Box<str>),
+    OtherFs(Name),
     File {
-        name: Box<str>,
+        name: Name,
         size: u64,
         disk: u64,
     },
@@ -220,15 +260,20 @@ fn scan_with(
     let mut last_report: Option<Instant> = None;
     let (mut files, mut dirs, mut bytes, mut errors) = (0u64, 0u64, 0u64, 0u64);
 
-    let root_name = root.to_string_lossy();
-    let mut tree = Tree::new(&root_name);
+    let root_name = Name::new(root.as_os_str());
+    let mut tree = Tree::new(&root_name.text);
+    if let Some(raw) = root_name.raw {
+        tree.set_raw_name(Tree::ROOT, raw);
+    }
     if cancelled() {
         return Err(ScanError::Cancelled);
     }
 
     let shared = Shared {
         queue: Mutex::new(Queue {
-            pending: vec![(root.clone(), Tree::ROOT)],
+            // Folders are read by exact path, so a folder `foo.` is not read as `foo`. Every
+            // path below comes from this one, so all of them are exact.
+            pending: vec![(exact_path(&root), Tree::ROOT)],
             stop: false,
         }),
         wake: Condvar::new(),
@@ -281,19 +326,14 @@ fn scan_with(
                     for entry in entries {
                         match entry {
                             Entry::Link(name) => {
-                                tree.add_child(
-                                    id,
-                                    Node {
-                                        name,
-                                        ..Node::default()
-                                    },
-                                );
+                                add_entry(&mut tree, id, name, Node { ..Node::default() });
                             }
                             Entry::Dir(name, path) => {
-                                let child = tree.add_child(
+                                let child = add_entry(
+                                    &mut tree,
                                     id,
+                                    name,
                                     Node {
-                                        name,
                                         is_dir: true,
                                         ..Node::default()
                                     },
@@ -303,10 +343,11 @@ fn scan_with(
                             }
                             Entry::OtherFs(name) => {
                                 // Not an error: the user asked for this.
-                                tree.add_child(
+                                add_entry(
+                                    &mut tree,
                                     id,
+                                    name,
                                     Node {
-                                        name,
                                         is_dir: true,
                                         other_fs: true,
                                         error: Some(OTHER_FS_NOTE.into()),
@@ -316,10 +357,11 @@ fn scan_with(
                                 dirs += 1;
                             }
                             Entry::File { name, size, disk } => {
-                                tree.add_child(
+                                add_entry(
+                                    &mut tree,
                                     id,
+                                    name,
                                     Node {
-                                        name,
                                         size,
                                         disk_size: disk,
                                         files: 1,
@@ -348,7 +390,7 @@ fn scan_with(
                         dirs,
                         bytes,
                         errors,
-                        current: listing.path.to_string_lossy().into_owned(),
+                        current: display_path(&listing.path),
                     });
                 }
             }
@@ -363,7 +405,7 @@ fn scan_with(
             dirs,
             bytes,
             errors,
-            current: root_name.into_owned(),
+            current: tree.get(Tree::ROOT).name.to_string(),
         });
     }
     Ok(ScanResult {
@@ -430,7 +472,7 @@ fn read_folder(
                     bad += 1;
                     continue;
                 };
-                let name: Box<str> = entry.file_name().to_string_lossy().into();
+                let name = Name::new(&entry.file_name());
                 // Following links risks loops and counting the same data twice. On Windows
                 // this also covers junctions (name-surrogate reparse points) but not cloud
                 // placeholder files.
@@ -706,7 +748,7 @@ mod tests {
     fn unreadable_dir_is_recorded() {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_disk_tree(tmp.path());
-        let blocked = std::path::absolute(&root).unwrap().join("big");
+        let blocked = exact_path(&std::path::absolute(&root).unwrap().join("big"));
         for threads in THREADS {
             let result = scan_with(&root, fixed(threads), blocking(blocked.clone())).unwrap();
             let tree = &result.tree;
@@ -920,7 +962,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = make_big_tree(tmp.path());
         let blocked = std::path::absolute(&root).unwrap().join("d2").join("d5");
-        let run = |threads| scan_with(&root, fixed(threads), blocking(blocked.clone())).unwrap();
+        // The scanner reads by exact path; the tree gives normal paths.
+        let reader = || blocking(exact_path(&blocked));
+        let run = |threads| scan_with(&root, fixed(threads), reader()).unwrap();
 
         let one = run(1);
         let r = one.tree.get(Tree::ROOT);

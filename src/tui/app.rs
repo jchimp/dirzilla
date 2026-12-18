@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -173,8 +174,8 @@ pub struct App {
     pub(crate) scan: Option<ScanView>,
     scan_gen: u64,
     cancel: Arc<AtomicBool>,
-    /// Folder names from the root down to the folder shown before a rescan.
-    restore: Vec<String>,
+    /// Real folder names from the root down to the folder shown before a rescan.
+    restore: Vec<OsString>,
 
     confirm: Option<Confirm>,
     /// True while a delete runs. One delete at a time keeps the tree update simple.
@@ -189,8 +190,8 @@ pub struct App {
     pub(crate) sel_offset: Cell<usize>,
     /// Selection rows that fit on screen, for PgUp/PgDn. Set by the renderer.
     pub(crate) sel_page: Cell<usize>,
-    /// Selection saved by a rescan, as names from the root; mapped onto the new tree.
-    restore_sel: Vec<Vec<String>>,
+    /// Selection saved by a rescan, as real names from the root; mapped onto the new tree.
+    restore_sel: Vec<Vec<OsString>>,
 
     toasts: Vec<Toast>,
     tx: Sender<Msg>,
@@ -604,15 +605,16 @@ impl App {
             self.selection_items()
         };
         // Refuse the whole batch before the dialog, so nothing is half done.
+        let mode = mode.effective();
         let Some(result) = &self.result else { return };
         let refused = targets
             .iter()
             .map(|&id| result.tree.path(id))
-            .find_map(|p| delete::check_path(&p).err().map(|e| (p, e)));
+            .find_map(|p| delete::check_path(&p, mode).err().map(|e| (p, e)));
         if let Some((path, e)) = refused {
             let mut text = format!("Cannot delete {}:\n{e}.", path.display());
             if targets.len() > 1 {
-                text.push_str("\nNothing was deleted. Press v to unselect this item.");
+                text.push_str("\nNothing was deleted. Press v to unselect this item first.");
             }
             self.notify(Level::Error, text);
             return;
@@ -638,10 +640,7 @@ impl App {
             );
             return;
         }
-        self.confirm = Some(Confirm {
-            targets,
-            mode: mode.effective(),
-        });
+        self.confirm = Some(Confirm { targets, mode });
     }
 
     /// Delete on a thread: a large folder can take minutes, and the Recycle Bin may show a
@@ -926,8 +925,8 @@ impl App {
         }
         let Some(result) = &self.result else { return };
         let tree = &result.tree;
-        self.restore = tree.names(self.current);
-        self.restore_sel = self.selection.iter().map(|&id| tree.names(id)).collect();
+        self.restore = tree.os_names(self.current);
+        self.restore_sel = self.selection.iter().map(|&id| tree.os_names(id)).collect();
         self.start_scan();
     }
 
@@ -978,7 +977,7 @@ impl App {
 }
 
 /// Walk `names` down from the root; stop at the deepest folder that still exists.
-fn find(tree: &Tree, names: &[String]) -> NodeId {
+fn find(tree: &Tree, names: &[OsString]) -> NodeId {
     let mut id = Tree::ROOT;
     for name in names {
         match tree.find_child_dir(id, name) {
@@ -1161,16 +1160,18 @@ mod tests {
         assert!(toast_texts(&app).iter().any(|t| t.contains("2 items")));
     }
 
+    // Windows only: elsewhere there is no Recycle Bin, so nothing is refused.
+    #[cfg(windows)]
     #[test]
-    fn unsafe_name_refuses_the_whole_selection() {
+    fn recycle_refuses_the_whole_selection_for_one_odd_name() {
         let mut res = sample_tree();
-        let top = res.tree.find_names(&["top.dat".to_string()]).unwrap();
-        res.tree.get_mut(top).name = "caf\u{fffd}.dat".into();
+        let top = res.tree.find_names(&["top.dat"]).unwrap();
+        res.tree.get_mut(top).name = "top.".into();
         // `app_with` sets a deleter that panics, so a delete that starts fails the test.
         let mut app = app_with(res, Path::new("."));
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Char(' ')); // big
-        press(&mut app, KeyCode::Char(' ')); // the unsafe name
+        press(&mut app, KeyCode::Char(' ')); // the odd name
         press(&mut app, KeyCode::Delete);
         assert!(app.confirm().is_none());
         assert_eq!(app.selection.len(), 2);
@@ -1179,6 +1180,45 @@ mod tests {
             texts.iter().any(|t| t.contains("Nothing was deleted")),
             "{texts:?}"
         );
+        // A permanent delete can take it.
+        app.handle_key(shift(KeyCode::Delete));
+        let confirm = app.confirm().expect("confirm dialog");
+        assert_eq!((confirm.targets.len(), confirm.mode), (2, Mode::Permanent));
+    }
+
+    #[test]
+    fn rescan_finds_the_selection_by_real_name() {
+        // Two items that look the same on screen; only the second is selected.
+        let two = || {
+            let mut res = sample_tree();
+            for real in ["real-1", "real-2"] {
+                let id = res.tree.add_child(
+                    Tree::ROOT,
+                    Node {
+                        name: "odd\u{fffd}".into(),
+                        ..Node::default()
+                    },
+                );
+                res.tree.set_raw_name(id, real.into());
+            }
+            res
+        };
+        let mut app = app_with(two(), Path::new("."));
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Char(' '));
+        let real = |app: &App| -> Vec<OsString> {
+            let tree = &app.result().unwrap().tree;
+            app.selection
+                .iter()
+                .map(|&id| tree.os_name(id).to_owned())
+                .collect()
+        };
+        let before = real(&app);
+        assert_eq!(before.len(), 1);
+        app.scanner = scan_fn(move |_, _| Ok(two()));
+        press(&mut app, KeyCode::Char('r'));
+        wait_scan(&mut app);
+        assert_eq!(real(&app), before);
     }
 
     #[test]

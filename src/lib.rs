@@ -5,6 +5,7 @@ pub mod disksize;
 pub mod export_html;
 pub mod model;
 pub mod open;
+pub mod paths;
 pub mod scanner;
 pub mod tui;
 

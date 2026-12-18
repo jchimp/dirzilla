@@ -101,10 +101,11 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
   On Windows this covers every link-type reparse point, including WSL-style symlinks
   (`IO_REPARSE_TAG_LX_SYMLINK`). The Python version counted those as 0-byte files, so its file
   count can be slightly higher; byte totals are the same.
-- Items whose name ends in a dot or space (Windows), or has characters that are not valid Unicode,
-  cannot be deleted from rdirstat, and neither can items inside such a folder. The path could
-  point to a different item. On Windows, a folder `foo.` next to `foo` also shows the contents of
-  `foo`.
+- Names that are not valid Unicode show with `�` in place of the bad parts. rdirstat keeps the
+  real name, so the item is scanned and deleted correctly.
+- On Windows, an item whose name ends in a dot or space, or is not valid Unicode, cannot go to
+  the Recycle Bin, and neither can an item inside such a folder: Windows could pick a different
+  item. Shift+Del deletes it permanently.
 - On Linux and macOS a scan enters every mounted file system below the start folder, including
   `/proc` and network mounts. `/proc/kcore` alone can add 128 TB of apparent size. `-x`
   (`--one-file-system`) stays on the file system of the start folder. Skipped folders show in

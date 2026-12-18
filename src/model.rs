@@ -4,6 +4,8 @@
 //! node per file, so this keeps memory low and avoids reference-counted parent pointers.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 /// Index of a node in a [`Tree`].
@@ -76,6 +78,10 @@ pub struct Node {
 #[derive(Debug, Clone)]
 pub struct Tree {
     nodes: Vec<Node>,
+    /// The real name of each node whose name is not valid Unicode. [`Node::name`] is text and
+    /// shows U+FFFD in place of the bad parts, so it cannot name the file. Very few nodes
+    /// need this, so it is a side table and not a field of every node.
+    raw_names: HashMap<NodeId, OsString>,
 }
 
 impl Tree {
@@ -87,6 +93,7 @@ impl Tree {
                 is_dir: true,
                 ..Node::default()
             }],
+            raw_names: HashMap::new(),
         }
     }
 
@@ -106,6 +113,19 @@ impl Tree {
 
     pub fn get_mut(&mut self, id: NodeId) -> &mut Node {
         &mut self.nodes[id as usize]
+    }
+
+    /// Record the real name of `id`, for a name that [`Node::name`] cannot hold exactly.
+    pub fn set_raw_name(&mut self, id: NodeId, name: OsString) {
+        self.raw_names.insert(id, name);
+    }
+
+    /// The name of `id` as the file system has it. For the root this is the full root path.
+    pub fn os_name(&self, id: NodeId) -> &OsStr {
+        match self.raw_names.get(&id) {
+            Some(raw) => raw,
+            None => OsStr::new(&*self.get(id).name),
+        }
     }
 
     /// Add a node under `parent` and return its id. Totals are not updated; call
@@ -200,14 +220,13 @@ impl Tree {
         None
     }
 
-    /// Full path, built from the parent chain.
+    /// Full path, built from the parent chain with the real names ([`Tree::os_name`]).
     pub fn path(&self, id: NodeId) -> PathBuf {
         let mut parts = Vec::new();
         let mut cur = Some(id);
         while let Some(i) = cur {
-            let n = self.get(i);
-            parts.push(&*n.name);
-            cur = n.parent;
+            parts.push(self.os_name(i));
+            cur = self.get(i).parent;
         }
         parts.iter().rev().collect()
     }
@@ -222,7 +241,7 @@ impl Tree {
         kids
     }
 
-    /// Names from below the root down to `id`. Empty for the root.
+    /// Names from below the root down to `id`, as text for display. Empty for the root.
     pub fn names(&self, id: NodeId) -> Vec<String> {
         let mut names = Vec::new();
         let mut cur = id;
@@ -234,8 +253,22 @@ impl Tree {
         names
     }
 
-    /// The node reached by walking `names` down from the root, if every step exists.
-    pub fn find_names(&self, names: &[String]) -> Option<NodeId> {
+    /// Real names from below the root down to `id`: the key that finds the same item again in
+    /// another scan. Empty for the root.
+    pub fn os_names(&self, id: NodeId) -> Vec<OsString> {
+        let mut names = Vec::new();
+        let mut cur = id;
+        while let Some(parent) = self.get(cur).parent {
+            names.push(self.os_name(cur).to_owned());
+            cur = parent;
+        }
+        names.reverse();
+        names
+    }
+
+    /// The node reached by walking `names` (real names) down from the root, if every step
+    /// exists.
+    pub fn find_names<S: AsRef<OsStr>>(&self, names: &[S]) -> Option<NodeId> {
         let mut id = Tree::ROOT;
         for name in names {
             id = self
@@ -243,18 +276,19 @@ impl Tree {
                 .children
                 .iter()
                 .copied()
-                .find(|&c| &*self.get(c).name == name.as_str())?;
+                .find(|&c| self.os_name(c) == name.as_ref())?;
         }
         Some(id)
     }
 
-    /// Child folder of `id` named `name`, if any.
-    pub fn find_child_dir(&self, id: NodeId, name: &str) -> Option<NodeId> {
+    /// Child folder of `id` with the real name `name`, if any.
+    pub fn find_child_dir(&self, id: NodeId, name: impl AsRef<OsStr>) -> Option<NodeId> {
+        let name = name.as_ref();
         self.get(id)
             .children
             .iter()
             .copied()
-            .find(|&c| self.get(c).is_dir && &*self.get(c).name == name)
+            .find(|&c| self.get(c).is_dir && self.os_name(c) == name)
     }
 }
 
@@ -414,8 +448,28 @@ mod tests {
         let b = tree.get(big).children[1];
         assert_eq!(tree.names(b), ["big", "b.txt"]);
         assert_eq!(tree.find_names(&tree.names(b)), Some(b));
-        assert_eq!(tree.find_names(&[]), Some(Tree::ROOT));
-        assert_eq!(tree.find_names(&["big".into(), "nope".into()]), None);
+        assert_eq!(tree.find_names::<&str>(&[]), Some(Tree::ROOT));
+        assert_eq!(tree.find_names(&["big", "nope"]), None);
+    }
+
+    #[test]
+    fn raw_name_is_the_real_one() {
+        let mut tree = sample_tree().tree;
+        let big = tree.find_child_dir(Tree::ROOT, "big").unwrap();
+        let a = tree.get(big).children[0];
+        // What a scan stores for a name that is not valid Unicode: text for show, and the
+        // real name on the side.
+        tree.get_mut(big).name = "b\u{fffd}g".into();
+        tree.set_raw_name(big, OsString::from("real"));
+        assert_eq!(tree.names(a), ["b\u{fffd}g", "a.bin"]);
+        assert_eq!(tree.os_names(a), ["real", "a.bin"]);
+        let root = PathBuf::from(&*tree.get(Tree::ROOT).name);
+        assert_eq!(tree.path(a), root.join("real").join("a.bin"));
+        assert_eq!(tree.find_names(&tree.os_names(a)), Some(a));
+        assert_eq!(tree.find_child_dir(Tree::ROOT, "real"), Some(big));
+        // The text is not a key: another file could really have that name.
+        assert_eq!(tree.find_child_dir(Tree::ROOT, "b\u{fffd}g"), None);
+        assert_eq!(tree.find_names(&tree.names(a)), None);
     }
 
     #[test]
