@@ -5,6 +5,12 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- Fix: on Windows, a folder whose name ends in a dot (`foo.`) showed the contents of the folder
+  without the dot (`foo`). It now shows its own contents.
+- Items whose name ends in a dot or space (Windows), or is not valid Unicode, can now be deleted
+  permanently with Shift+Del. Version 0.1.2 refused every delete of them. On Windows the
+  Recycle Bin still refuses them.
+
 - New: `-x` (`--one-file-system`) for Linux and macOS. The scan does not enter mounted disks,
   network mounts or `/proc`. Skipped folders are listed with 0 bytes and cannot be deleted.
 
