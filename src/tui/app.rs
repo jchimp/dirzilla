@@ -152,6 +152,8 @@ pub struct App {
     pub deleter: DeleteFn,
     /// Folders the scanner reads at the same time; passed to every scan and rescan.
     pub threads: usize,
+    /// Largest items kept in an HTML report.
+    pub max_nodes: usize,
 
     result: Option<Arc<ScanResult>>,
     current: NodeId,
@@ -215,6 +217,7 @@ impl App {
             opener: Arc::new(open::open_file),
             deleter: Arc::new(delete::delete_path),
             threads: scanner::default_threads(),
+            max_nodes: DEFAULT_MAX_NODES,
             result: None,
             current: Tree::ROOT,
             rows: Vec::new(),
@@ -776,13 +779,14 @@ impl App {
         };
         let out = self.out_dir.join(format!("rdirstat-{}.html", stamp()));
         self.notify(Level::Info, "Writing HTML report…");
-        let (exporter, opener, tx) = (
+        let (exporter, opener, tx, max_nodes) = (
             Arc::clone(&self.exporter),
             Arc::clone(&self.opener),
             self.tx.clone(),
+            self.max_nodes,
         );
         self.exports.push(thread::spawn(move || {
-            let write = || exporter(&result, &out, DEFAULT_MAX_NODES);
+            let write = || exporter(&result, &out, max_nodes);
             let written = panic::catch_unwind(AssertUnwindSafe(write))
                 .unwrap_or_else(|p| Err(crashed("the export", p)));
             let path = match written {
@@ -1758,10 +1762,11 @@ mod tests {
     fn exports_write_files_and_open_report() {
         let out = tempfile::tempdir().unwrap();
         let mut app = app_with(sample_tree(), out.path());
+        app.max_nodes = 1234;
         let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
         let seen = Arc::clone(&opened);
         app.exporter = export_fn(|result, path, max_nodes| {
-            assert_eq!(max_nodes, DEFAULT_MAX_NODES);
+            assert_eq!(max_nodes, 1234);
             // The whole scan, not just the current folder.
             assert_eq!(result.tree.len(), sample_tree().tree.len());
             std::fs::write(path, "<html></html>")?;

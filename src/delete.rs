@@ -177,6 +177,33 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn junction_is_refused_and_its_target_survives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::testutil::make_disk_tree(tmp.path());
+        let holder = tmp.path().join("holder");
+        std::fs::create_dir(&holder).unwrap();
+        let junction = holder.join("junc");
+        // Junctions need no special rights, unlike symlinks, so this test always runs.
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&root)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        assert!(delete_path(&junction, Mode::Permanent).is_err());
+        assert!(delete_path(&junction, Mode::Recycle).is_err());
+        assert!(junction.exists());
+        // Deleting the folder that holds it removes the junction, not what it points to.
+        delete_path(&holder, Mode::Permanent).unwrap();
+        assert!(!holder.exists());
+        assert!(root.join("top.dat").exists() && root.join("big").join("a.bin").exists());
+    }
+
     // Linux only: macOS file systems refuse names that are not valid UTF-8.
     #[cfg(target_os = "linux")]
     #[test]

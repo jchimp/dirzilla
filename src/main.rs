@@ -67,6 +67,10 @@ fn main() -> ExitCode {
     };
 
     if let Some(out) = args.export {
+        // Before the scan: on a full drive it would be a long wait for a mistyped path.
+        if let Err(msg) = check_export_path(&out) {
+            return fail(msg);
+        }
         return headless_export(&root, &out, args.max_nodes, threads);
     }
 
@@ -80,7 +84,7 @@ fn main() -> ExitCode {
             Err(e) => return fail(format_args!("cannot read the current folder: {e}")),
         },
     };
-    match rdirstat::tui::run(root, out_dir, threads) {
+    match rdirstat::tui::run(root, out_dir, threads, args.max_nodes) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(msg)) => {
             eprintln!("{msg}");
@@ -90,6 +94,24 @@ fn main() -> ExitCode {
             eprintln!("rdirstat: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Catch an `--export` path that cannot work: a missing folder, or a folder as the file.
+fn check_export_path(out: &Path) -> Result<(), String> {
+    let full = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    if full.is_dir() {
+        return Err(format!(
+            "--export needs a file, not a folder: {}",
+            full.display()
+        ));
+    }
+    match full.parent() {
+        Some(dir) if dir.is_dir() => Ok(()),
+        _ => Err(format!(
+            "the folder for --export does not exist: {}",
+            full.display()
+        )),
     }
 }
 
@@ -141,6 +163,18 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize, threads: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_path_is_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(check_export_path(&tmp.path().join("r.html")).is_ok());
+        // A plain file name goes to the current folder.
+        assert!(check_export_path(Path::new("rdirstat-test-r.html")).is_ok());
+        let err = check_export_path(&tmp.path().join("nope").join("r.html")).unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+        let err = check_export_path(tmp.path()).unwrap_err();
+        assert!(err.contains("not a folder"), "{err}");
+    }
 
     #[test]
     fn threads_option() {
