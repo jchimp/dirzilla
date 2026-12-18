@@ -68,6 +68,10 @@ pub struct ScanOptions<'a> {
     pub disk_size: Option<DiskSizeFn>,
     /// Folders read at the same time. 0 is treated as 1.
     pub threads: usize,
+    /// Do not enter folders on another file system than the root (mounted disks, `/proc`).
+    /// They are listed with [`Node::other_fs`] set. No effect on Windows, where mount points
+    /// are links and never followed.
+    pub one_file_system: bool,
 }
 
 impl Default for ScanOptions<'_> {
@@ -78,6 +82,7 @@ impl Default for ScanOptions<'_> {
             progress_interval: Duration::from_millis(100),
             disk_size: None,
             threads: default_threads(),
+            one_file_system: false,
         }
     }
 }
@@ -110,6 +115,8 @@ enum Entry {
     /// Symlink or junction: listed, never followed.
     Link(Box<str>),
     Dir(Box<str>, PathBuf),
+    /// Folder on another file system, not entered.
+    OtherFs(Box<str>),
     File {
         name: Box<str>,
         size: u64,
@@ -132,6 +139,21 @@ enum Msg {
     /// A worker saw the cancel flag.
     Cancelled,
     Panicked(Box<dyn Any + Send>),
+}
+
+/// What the UI shows for a folder with [`Node::other_fs`] set.
+pub const OTHER_FS_NOTE: &str = "on another file system, not scanned (-x)";
+
+/// Device id of the file system that holds `meta`'s file.
+#[cfg(unix)]
+fn device(meta: &fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.dev())
+}
+
+#[cfg(not(unix))]
+fn device(_: &fs::Metadata) -> Option<u64> {
+    None
 }
 
 /// Folders waiting to be read, shared by the workers.
@@ -184,6 +206,12 @@ fn scan_with(
         .take()
         .unwrap_or_else(|| make_disk_size_fn(&root));
     let threads = opts.threads.max(1);
+    // `None` turns the check off: the option is not set, or this system has no device ids.
+    let root_dev = if opts.one_file_system {
+        fs::metadata(&root).ok().as_ref().and_then(device)
+    } else {
+        None
+    };
     let cancel = opts.cancel;
     let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
 
@@ -214,7 +242,8 @@ fn scan_with(
             let tx = tx.clone();
             let (shared, read_dir, disk_size) = (&shared, &read_dir, &disk_size);
             s.spawn(move || {
-                let work = AssertUnwindSafe(|| worker(shared, read_dir, disk_size, cancel, &tx));
+                let work =
+                    AssertUnwindSafe(|| worker(shared, read_dir, disk_size, root_dev, cancel, &tx));
                 if let Err(payload) = panic::catch_unwind(work) {
                     let _ = tx.send(Msg::Panicked(payload));
                 }
@@ -270,6 +299,20 @@ fn scan_with(
                                     },
                                 );
                                 subdirs.push((path, child));
+                                dirs += 1;
+                            }
+                            Entry::OtherFs(name) => {
+                                // Not an error: the user asked for this.
+                                tree.add_child(
+                                    id,
+                                    Node {
+                                        name,
+                                        is_dir: true,
+                                        other_fs: true,
+                                        error: Some(OTHER_FS_NOTE.into()),
+                                        ..Node::default()
+                                    },
+                                );
                                 dirs += 1;
                             }
                             Entry::File { name, size, disk } => {
@@ -335,6 +378,7 @@ fn worker(
     shared: &Shared,
     read_dir: &(impl Fn(&Path) -> io::Result<ReadDir> + Sync),
     disk_size: &DiskSizeFn,
+    root_dev: Option<u64>,
     cancel: Option<&AtomicBool>,
     tx: &SyncSender<Msg>,
 ) {
@@ -355,7 +399,7 @@ fn worker(
             let _ = tx.send(Msg::Cancelled);
             return;
         }
-        let listing = read_folder(path, id, read_dir, disk_size);
+        let listing = read_folder(path, id, read_dir, disk_size, root_dev);
         // The coordinator has gone (cancel or panic): nothing left to do.
         if tx.send(Msg::Listing(listing)).is_err() {
             return;
@@ -369,6 +413,7 @@ fn read_folder(
     id: NodeId,
     read_dir: &impl Fn(&Path) -> io::Result<ReadDir>,
     disk_size: &DiskSizeFn,
+    root_dev: Option<u64>,
 ) -> Listing {
     let mut bad = 0;
     let entries = match read_dir(&path) {
@@ -394,6 +439,15 @@ fn read_folder(
                     continue;
                 }
                 if kind.is_dir() {
+                    // One more system call per folder, and only with `-x`. A folder that
+                    // cannot be checked is entered; reading it then reports the error.
+                    if let Some(root_dev) = root_dev
+                        && let Ok(meta) = entry.metadata()
+                        && device(&meta).is_some_and(|d| d != root_dev)
+                    {
+                        out.push(Entry::OtherFs(name));
+                        continue;
+                    }
                     out.push(Entry::Dir(name, entry.path()));
                     continue;
                 }
@@ -593,6 +647,59 @@ mod tests {
             let r = tree.get(Tree::ROOT);
             assert_eq!((r.files, r.dirs, r.size), (13, 3, 3700));
         }
+    }
+
+    /// Needs a mount below a small folder: `/dev/shm` below `/dev`. Skips where that is not so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_file_system_does_not_enter_mounts() {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &str| fs::metadata(p).map(|m| m.dev()).ok();
+        if dev("/dev").is_none() || dev("/dev/shm").is_none() || dev("/dev") == dev("/dev/shm") {
+            eprintln!("skipped: /dev/shm is not a separate mount here");
+            return;
+        }
+        let probe = tempfile::NamedTempFile::new_in("/dev/shm").unwrap();
+        let name = probe
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let scan_dev = |one_file_system| {
+            let opts = ScanOptions {
+                one_file_system,
+                ..fixed(2)
+            };
+            scan(Path::new("/dev"), opts).unwrap()
+        };
+        let all = scan_dev(false);
+        let shm = child(&all.tree, Tree::ROOT, "shm");
+        assert!(!all.tree.get(shm).other_fs);
+        child(&all.tree, shm, &name);
+
+        let one = scan_dev(true);
+        let shm = one.tree.get(child(&one.tree, Tree::ROOT, "shm"));
+        assert!(shm.is_dir && shm.other_fs);
+        assert!(shm.children.is_empty());
+        assert_eq!(shm.error.as_deref(), Some(OTHER_FS_NOTE));
+        assert_eq!((shm.files, shm.size), (0, 0));
+    }
+
+    #[test]
+    fn one_file_system_keeps_one_disk_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = make_disk_tree(tmp.path());
+        let opts = ScanOptions {
+            one_file_system: true,
+            ..fixed(2)
+        };
+        let result = scan(&root, opts).unwrap();
+        let r = result.tree.get(Tree::ROOT);
+        assert_eq!((r.files, r.dirs, r.size), (13, 3, 3700));
+        assert_eq!(result.tree.find_other_fs(Tree::ROOT), None);
     }
 
     #[test]

@@ -5,6 +5,9 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- New: `-x` (`--one-file-system`) for Linux and macOS. The scan does not enter mounted disks,
+  network mounts or `/proc`. Skipped folders are listed with 0 bytes and cannot be deleted.
+
 - Fix: a rescan during a delete could leave the deleted items in the list and in the totals. `r`
   is now refused until the delete is finished.
 - Fix: quitting during a delete waited without a message and lost any errors. rdirstat now says

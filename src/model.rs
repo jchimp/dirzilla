@@ -63,6 +63,9 @@ pub struct Node {
     pub children: Vec<NodeId>,
     /// Set when the folder could not be read; its totals are then partial.
     pub error: Option<Box<str>>,
+    /// Set for a folder on another file system that the scan did not enter (`-x`). Its totals
+    /// are 0, which says nothing about what it holds.
+    pub other_fs: bool,
     pub parent: Option<NodeId>,
 }
 
@@ -180,6 +183,21 @@ impl Tree {
             cur = self.get(i).parent;
         }
         false
+    }
+
+    /// `id` or the first node below it that the scan did not enter because it is on another
+    /// file system.
+    pub fn find_other_fs(&self, id: NodeId) -> Option<NodeId> {
+        // A stack, not recursion: a path can be thousands of folders deep.
+        let mut stack = vec![id];
+        while let Some(i) = stack.pop() {
+            let n = self.get(i);
+            if n.other_fs {
+                return Some(i);
+            }
+            stack.extend(n.children.iter().filter(|&&c| self.get(c).is_dir));
+        }
+        None
     }
 
     /// Full path, built from the parent chain.
@@ -363,6 +381,30 @@ mod tests {
         assert_eq!(root.size, 3600);
         assert!(tree.find_child_dir(Tree::ROOT, "many").is_none());
         assert!(!tree.remove(Tree::ROOT));
+    }
+
+    #[test]
+    fn find_other_fs_looks_below() {
+        let dir = |name: &str| Node {
+            name: name.into(),
+            is_dir: true,
+            ..Node::default()
+        };
+        let mut t = Tree::new("/r");
+        let a = t.add_child(Tree::ROOT, dir("a"));
+        let b = t.add_child(a, dir("b"));
+        let mount = t.add_child(
+            b,
+            Node {
+                other_fs: true,
+                ..dir("mnt")
+            },
+        );
+        let c = t.add_child(Tree::ROOT, dir("c"));
+        assert_eq!(t.find_other_fs(Tree::ROOT), Some(mount));
+        assert_eq!(t.find_other_fs(a), Some(mount));
+        assert_eq!(t.find_other_fs(mount), Some(mount));
+        assert_eq!(t.find_other_fs(c), None);
     }
 
     #[test]
