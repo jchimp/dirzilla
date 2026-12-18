@@ -38,6 +38,7 @@ rdirstat ~/projects --out-dir ~/reports      # where s / e exports go
 rdirstat D:\data --export data.html          # no TUI: scan and write the HTML report
 rdirstat D:\data --export data.html --max-nodes 200000
 rdirstat E:\ --threads 1                     # read one folder at a time (spinning disk)
+rdirstat / -x                                # Linux/macOS: skip mounted disks and /proc
 ```
 
 `--threads N` sets how many folders are read at the same time. The default is the CPU count,
@@ -104,6 +105,12 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
   cannot be deleted from rdirstat, and neither can items inside such a folder. The path could
   point to a different item. On Windows, a folder `foo.` next to `foo` also shows the contents of
   `foo`.
+- On Linux and macOS a scan enters every mounted file system below the start folder, including
+  `/proc` and network mounts. `/proc/kcore` alone can add 128 TB of apparent size. `-x`
+  (`--one-file-system`) stays on the file system of the start folder. Skipped folders show in
+  red with `!` and 0 bytes, and cannot be deleted from that scan. On some systems the home
+  folder is a separate file system (Btrfs subvolumes, macOS), and `-x` on `/` skips it too. On
+  Windows `-x` changes nothing: mounted volumes are links and are never followed.
 - Hard links are counted once per link, so a file with 3 links counts 3 times.
 - Folders that cannot be read show in red with `!`; their totals are partial. Run elevated for
   full system-drive totals.

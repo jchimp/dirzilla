@@ -17,21 +17,26 @@ use app::App;
 /// How long to wait for a key before redrawing; also sets the spinner and progress refresh rate.
 const POLL: Duration = Duration::from_millis(50);
 
+/// Command line settings for [`run`].
+pub struct Settings {
+    /// Folders that scans and rescans read at the same time.
+    pub threads: usize,
+    /// Largest items kept in an HTML report.
+    pub max_nodes: usize,
+    /// Scans do not enter folders on another file system.
+    pub one_file_system: bool,
+}
+
 /// Run the TUI: scan `root` (made absolute by the caller), let the user browse.
-/// Exports (`s`, `e`) go to `out_dir`. Scans and rescans read `threads` folders at a time.
-/// HTML reports keep the `max_nodes` largest items.
+/// Exports (`s`, `e`) go to `out_dir`.
 ///
 /// Returns a message to print on stderr after the terminal is restored, if any
 /// (for example "Scan cancelled."). A first scan that fails is an error.
-pub fn run(
-    root: PathBuf,
-    out_dir: PathBuf,
-    threads: usize,
-    max_nodes: usize,
-) -> std::io::Result<Option<String>> {
+pub fn run(root: PathBuf, out_dir: PathBuf, settings: Settings) -> std::io::Result<Option<String>> {
     let mut app = App::new(root, out_dir);
-    app.threads = threads;
-    app.max_nodes = max_nodes;
+    app.threads = settings.threads;
+    app.max_nodes = settings.max_nodes;
+    app.one_file_system = settings.one_file_system;
     // try_init also installs a panic hook that restores the terminal before the panic message.
     let mut terminal = match ratatui::try_init() {
         Ok(t) => t,

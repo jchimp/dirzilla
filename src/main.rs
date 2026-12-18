@@ -34,6 +34,10 @@ struct Args {
     /// Folders read at the same time (default: CPU count, at most 8). Use 1 on a spinning disk.
     #[arg(long, value_name = "N", value_parser = parse_threads)]
     threads: Option<usize>,
+
+    /// Stay on one file system: do not scan mounted disks or /proc (Linux and macOS).
+    #[arg(short = 'x', long)]
+    one_file_system: bool,
 }
 
 fn parse_max_nodes(s: &str) -> Result<usize, String> {
@@ -71,7 +75,12 @@ fn main() -> ExitCode {
         if let Err(msg) = check_export_path(&out) {
             return fail(msg);
         }
-        return headless_export(&root, &out, args.max_nodes, threads);
+        let opts = ScanOptions {
+            threads,
+            one_file_system: args.one_file_system,
+            ..ScanOptions::default()
+        };
+        return headless_export(&root, &out, args.max_nodes, opts);
     }
 
     let out_dir = match args.out_dir {
@@ -84,7 +93,12 @@ fn main() -> ExitCode {
             Err(e) => return fail(format_args!("cannot read the current folder: {e}")),
         },
     };
-    match rdirstat::tui::run(root, out_dir, threads, args.max_nodes) {
+    let settings = rdirstat::tui::Settings {
+        threads,
+        max_nodes: args.max_nodes,
+        one_file_system: args.one_file_system,
+    };
+    match rdirstat::tui::run(root, out_dir, settings) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(msg)) => {
             eprintln!("{msg}");
@@ -115,7 +129,7 @@ fn check_export_path(out: &Path) -> Result<(), String> {
     }
 }
 
-fn headless_export(root: &Path, out: &Path, max_nodes: usize, threads: usize) -> ExitCode {
+fn headless_export(root: &Path, out: &Path, max_nodes: usize, opts: ScanOptions) -> ExitCode {
     let opts = ScanOptions {
         on_progress: Some(Box::new(|p: &Progress| {
             eprint!(
@@ -126,8 +140,7 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize, threads: usize) ->
             let _ = std::io::stderr().flush();
         })),
         progress_interval: Duration::from_millis(500),
-        threads,
-        ..ScanOptions::default()
+        ..opts
     };
     let result = match scan(root, opts) {
         Ok(r) => r,

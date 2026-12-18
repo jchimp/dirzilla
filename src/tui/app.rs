@@ -154,6 +154,8 @@ pub struct App {
     pub threads: usize,
     /// Largest items kept in an HTML report.
     pub max_nodes: usize,
+    /// Scans do not enter folders on another file system; passed to every scan and rescan.
+    pub one_file_system: bool,
 
     result: Option<Arc<ScanResult>>,
     current: NodeId,
@@ -218,6 +220,7 @@ impl App {
             deleter: Arc::new(delete::delete_path),
             threads: scanner::default_threads(),
             max_nodes: DEFAULT_MAX_NODES,
+            one_file_system: false,
             result: None,
             current: Tree::ROOT,
             rows: Vec::new(),
@@ -614,6 +617,27 @@ impl App {
             self.notify(Level::Error, text);
             return;
         }
+        // Such a folder shows 0 bytes, but the delete would go into it and empty the other disk.
+        let unscanned = targets.iter().find_map(|&id| {
+            let hit = result.tree.find_other_fs(id)?;
+            Some((result.tree.path(id), result.tree.path(hit)))
+        });
+        if let Some((path, mount)) = unscanned {
+            let what = if path == mount {
+                "it is".to_string()
+            } else {
+                format!("it holds {}, which is", mount.display())
+            };
+            self.notify(
+                Level::Error,
+                format!(
+                    "Cannot delete {}:\n{what} on another file system and was not scanned.\n\
+                     Start rdirstat without -x to delete it.",
+                    path.display()
+                ),
+            );
+            return;
+        }
         self.confirm = Some(Confirm {
             targets,
             mode: mode.effective(),
@@ -857,6 +881,7 @@ impl App {
             started: Instant::now(),
             cancelling: false,
         });
+        let one_file_system = self.one_file_system;
         let (cancel, scanner, root, tx, threads) = (
             Arc::clone(&self.cancel),
             Arc::clone(&self.scanner),
@@ -873,6 +898,7 @@ impl App {
                     })),
                     cancel: Some(&cancel),
                     threads,
+                    one_file_system,
                     ..ScanOptions::default()
                 };
                 scanner(&root, opts)
@@ -1153,6 +1179,46 @@ mod tests {
             texts.iter().any(|t| t.contains("Nothing was deleted")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn unscanned_mount_cannot_be_deleted() {
+        let mut res = sample_tree();
+        let big = res.tree.find_child_dir(Tree::ROOT, "big").unwrap();
+        res.tree.add_child(
+            big,
+            Node {
+                name: "mnt".into(),
+                is_dir: true,
+                other_fs: true,
+                ..Node::default()
+            },
+        );
+        // `app_with` sets a deleter that panics, so a delete that starts fails the test.
+        let mut app = app_with(res, Path::new("."));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(selected_name(&app), "big");
+        app.handle_key(shift(KeyCode::Delete));
+        assert!(app.confirm().is_none());
+        let texts = toast_texts(&app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("it holds") && t.contains("mnt")),
+            "{texts:?}"
+        );
+        // The mount itself, and a folder without one.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::End);
+        assert_eq!(selected_name(&app), "mnt");
+        press(&mut app, KeyCode::Delete);
+        assert!(app.confirm().is_none());
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Home);
+        assert_eq!(selected_name(&app), "many");
+        press(&mut app, KeyCode::Delete);
+        assert!(app.confirm().is_some());
     }
 
     #[test]
