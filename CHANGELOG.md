@@ -5,27 +5,26 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-20)
+
 - Renamed from rdirstat to dirzilla. The command is now `dirzilla`, exports are named
   `dirzilla-YYYYMMDD-HHMMSS`, and the install folder is `%LOCALAPPDATA%\Programs\dirzilla`. To
   move an install, run `install.cmd -Uninstall` from the old release folder first.
-
 - Fix: on Windows, a folder whose name ends in a dot (`foo.`) showed the contents of the folder
   without the dot (`foo`). It now shows its own contents.
 - Items whose name ends in a dot or space (Windows), or is not valid Unicode, can now be deleted
   permanently with Shift+Del. Version 0.1.2 refused every delete of them. On Windows the
   Recycle Bin still refuses them.
-
 - New: `-x` (`--one-file-system`) for Linux and macOS. The scan does not enter mounted disks,
   network mounts or `/proc`. Skipped folders are listed with 0 bytes and cannot be deleted.
-
 - Fix: a rescan during a delete could leave the deleted items in the list and in the totals. `r`
   is now refused until the delete is finished.
-- Fix: quitting during a delete waited without a message and lost any errors. rdirstat now says
+- Fix: quitting during a delete waited without a message and lost any errors. dirzilla now says
   that it is waiting, and prints the errors when the delete ends.
-- Fix: a rescan that failed, for example because the disk was unplugged, closed rdirstat. It now
+- Fix: a rescan that failed, for example because the disk was unplugged, closed dirzilla. It now
   shows the error and keeps the previous results.
-- Fix: rdirstat returned exit code 0 when the first scan failed. It now returns 1.
-- Fix: a crash in a background scan, export or delete broke the screen while rdirstat kept
+- Fix: dirzilla returned exit code 0 when the first scan failed. It now returns 1.
+- Fix: a crash in a background scan, export or delete broke the screen while dirzilla kept
   running. It now shows the crash as an error and the screen stays intact.
 - `--export` checks that its folder exists before the scan starts, not after.
 - Fix: `--max-nodes` had no effect on the report from the `e` key.
