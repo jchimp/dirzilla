@@ -57,7 +57,7 @@ pub fn run(root: PathBuf, out_dir: PathBuf, settings: Settings) -> std::io::Resu
         eprintln!("{text}");
     }
     for problem in app.finish() {
-        eprintln!("rdirstat: {problem}");
+        eprintln!("dirzilla: {problem}");
     }
     outcome?;
     match app.take_exit_error() {

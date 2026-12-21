@@ -377,7 +377,7 @@ mod tests {
         let html = render_html(&res, DEFAULT_MAX_NODES);
         assert!(
             html.contains(
-                "<title>dirstat: a&amp;b&lt;c&gt;&quot;d&#x27;e __DIRSTAT_DATA__</title>"
+                "<title>dirzilla: a&amp;b&lt;c&gt;&quot;d&#x27;e __DIRSTAT_DATA__</title>"
             )
         );
         assert_eq!(payload(&html)["root"][0], r#"a&b<c>"d'e __DIRSTAT_DATA__"#);

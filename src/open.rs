@@ -82,7 +82,7 @@ pub fn open_file(path: &Path) -> std::io::Result<()> {
         .process_group(0)
         .spawn()?;
     // Reap the child off the caller's thread: waiting here would block, and never waiting
-    // would leave a zombie until rdirstat exits.
+    // would leave a zombie until dirzilla exits.
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -99,7 +99,7 @@ mod tests {
     /// closes it, so a timeout here means SEE_MASK_FLAG_NO_UI is not in effect.
     #[test]
     fn missing_file_fails_without_blocking() {
-        let path = std::env::temp_dir().join("rdirstat-no-such-file-7f3c2a.html");
+        let path = std::env::temp_dir().join("dirzilla-no-such-file-7f3c2a.html");
         assert!(!path.exists());
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {

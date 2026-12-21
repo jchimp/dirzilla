@@ -7,7 +7,7 @@
     removes the "downloaded from the internet" mark from each copy, and adds
     that folder to the user PATH. Needs no admin rights.
 
-    <name> is the base name of the .exe when there is one, such as rdirstat.
+    <name> is the base name of the .exe when there is one, such as dirzilla.
     With several, pass -Name.
 
     Nothing in this script is specific to one tool, so the same file can ship

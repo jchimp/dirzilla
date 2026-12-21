@@ -67,7 +67,7 @@ pub fn delete_path(path: &Path, mode: Mode) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(&exact)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::other(
-            "links and junctions cannot be deleted from rdirstat",
+            "links and junctions cannot be deleted from dirzilla",
         ));
     }
     match mode {
@@ -92,7 +92,7 @@ fn recycle(path: &Path) -> io::Result<()> {
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: from.as_ptr(),
-        // NOCONFIRMATION: rdirstat already asked. WANTNUKEWARNING overrides it in one case:
+        // NOCONFIRMATION: dirzilla already asked. WANTNUKEWARNING overrides it in one case:
         // when the item cannot go to the Recycle Bin (too big, network drive), Windows asks
         // before it deletes for good instead of doing so silently.
         fFlags: (FOF_ALLOWUNDO
@@ -308,7 +308,7 @@ mod tests {
     #[ignore]
     fn recycle_removes_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("rdirstat-recycle-test.txt");
+        let f = tmp.path().join("dirzilla-recycle-test.txt");
         std::fs::write(&f, b"x").unwrap();
         delete_path(&f, Mode::Recycle).unwrap();
         assert!(!f.exists());

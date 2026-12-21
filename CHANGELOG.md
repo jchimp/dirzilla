@@ -5,6 +5,10 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- Renamed from rdirstat to dirzilla. The command is now `dirzilla`, exports are named
+  `dirzilla-YYYYMMDD-HHMMSS`, and the install folder is `%LOCALAPPDATA%\Programs\dirzilla`. To
+  move an install, run `install.cmd -Uninstall` from the old release folder first.
+
 - Fix: on Windows, a folder whose name ends in a dot (`foo.`) showed the contents of the folder
   without the dot (`foo`). It now shows its own contents.
 - Items whose name ends in a dot or space (Windows), or is not valid Unicode, can now be deleted

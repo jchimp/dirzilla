@@ -1,15 +1,15 @@
 # Releasing
 
-How to cut a release of rdirstat. The release script is `scripts/release.ps1`,
+How to cut a release of dirzilla. The release script is `scripts/release.ps1`,
 its settings are `scripts/release.settings.psd1`, and build details are in
 `scripts/BUILD.md`.
 
 | | |
 |---|---|
-| Artifact | `release/rdirstat-<version>.zip` (`rdirstat.exe`, `install.cmd`, `install.ps1`, `README.md`, `LICENSE`) and a `.sha256` |
+| Artifact | `release/dirzilla-<version>.zip` (`dirzilla.exe`, `install.cmd`, `install.ps1`, `README.md`, `LICENSE`) and a `.sha256` |
 | Target | `x86_64-pc-windows-msvc` only |
 | Notes | The newest version section of `CHANGELOG.md` |
-| GitHub | `jchimp/rust-dirstat`, tag `v<version>` |
+| GitHub | `jchimp/dirzilla`, tag `v<version>` |
 | NAS copy | Off (`NasRoot = ''`) |
 
 Run every command below in PowerShell on the Windows workstation, from the
@@ -78,9 +78,9 @@ Every `release.ps1` runs these in this order:
 | 1 | Version | Reads the version from `Cargo.toml` |
 | 2 | Preflight | `gh` auth, correct branch, level with `origin`, tag free, payload resolves, CHANGELOG matches the version |
 | 3 | Tests | `cargo test --workspace --locked`. `-SkipTests` to skip, which you should not |
-| 4 | Build | `cargo build --release --locked --bin rdirstat` for `x86_64-pc-windows-msvc`, static CRT, `--version` check |
-| 5 | Stage | `rdirstat.exe` plus the `ExtraPayload` files into a temp tree |
-| 6 | Package | `release/rdirstat-<version>.zip` plus a `.sha256` sidecar |
+| 4 | Build | `cargo build --release --locked --bin dirzilla` for `x86_64-pc-windows-msvc`, static CRT, `--version` check |
+| 5 | Stage | `dirzilla.exe` plus the `ExtraPayload` files into a temp tree |
+| 6 | Package | `release/dirzilla-<version>.zip` plus a `.sha256` sidecar |
 | 7 | Tag | Annotated `v<version>`, clean tree required |
 | 8 | Publish | `git push origin <tag>`, then `gh release create` with every asset and the CHANGELOG section as notes |
 | 9 | Done | Path, size, hash, and what to do next |
@@ -97,7 +97,7 @@ Every `release.ps1` runs these in this order:
 
 `-Ship` (copy to a NAS share) is off for this repo: `NasRoot` is empty. To turn
 it on, set `NasRoot` to a UNC path in `release.settings.psd1`. Files then land
-in `<NasRoot>\rdirstat\<version>\`.
+in `<NasRoot>\dirzilla\<version>\`.
 
 ## When it refuses
 
@@ -111,7 +111,7 @@ in `<NasRoot>\rdirstat\<version>\`.
 | `-Tag requires a clean working tree` | Commit or stash. A tag has to mean something |
 | `Tag v1.2.0 already exists locally and on the remote` | Pick the next version, or delete both (see below) |
 | `Tag v1.2.0 exists locally but not on the remote` | You deleted the release on GitHub. `git tag -d v1.2.0` |
-| `rdirstat-1.2.0.zip already exists` | Bump the version. Two artifacts with one name and different hashes is the exact thing a version number exists to prevent. `-Force` overrides |
+| `dirzilla-1.2.0.zip already exists` | Bump the version. Two artifacts with one name and different hashes is the exact thing a version number exists to prevent. `-Force` overrides |
 | `Required path is missing: X` | An `ExtraPayload` entry does not exist. Fix the path in `release.settings.psd1` |
 | `-Version cannot be combined with -Tag or -Publish` | Run `-Version` alone, commit and push, then `-Publish` |
 | `Cargo.toml is already at X` | `-Version` needs a higher number than the current one |
@@ -140,7 +140,7 @@ finish by hand - the artifact is already built and the tag is already pushed,
 so nothing needs redoing:
 
 ```powershell
-gh release create v1.2.0 release\rdirstat-1.2.0.zip release\rdirstat-1.2.0.zip.sha256 --title v1.2.0 --notes-file <path it prints>
+gh release create v1.2.0 release\dirzilla-1.2.0.zip release\dirzilla-1.2.0.zip.sha256 --title v1.2.0 --notes-file <path it prints>
 ```
 
 The notes file stays in your temp directory until a publish succeeds.
@@ -148,10 +148,10 @@ The notes file stays in your temp directory until a publish succeeds.
 ## Verifying a published release
 
 ```powershell
-gh release download v1.2.0 --repo jchimp/rust-dirstat --dir .\verify
+gh release download v1.2.0 --repo jchimp/dirzilla --dir .\verify
 cd .\verify
-(Get-FileHash rdirstat-1.2.0.zip -Algorithm SHA256).Hash.ToLower()
-Get-Content rdirstat-1.2.0.zip.sha256
+(Get-FileHash dirzilla-1.2.0.zip -Algorithm SHA256).Hash.ToLower()
+Get-Content dirzilla-1.2.0.zip.sha256
 ```
 
 The two strings should match.

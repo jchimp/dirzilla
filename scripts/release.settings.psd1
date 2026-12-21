@@ -5,7 +5,7 @@
 # lists. No variables and no commands. Paths are repo-relative.
 @{
     # Release files are named <ProjectName>-<version>...
-    ProjectName = 'rdirstat'
+    ProjectName = 'dirzilla'
 
     # Where the version lives. release.ps1 reads and writes it. In a workspace
     # this is the root Cargo.toml: the version in [workspace.package] is used
@@ -20,9 +20,9 @@
     # The binary to ship, as cargo names it ([[bin]] name, or the package
     # name). '' means the only binary in the workspace; with more than one,
     # the release stops and lists them.
-    # rdirstat has one binary; named here so a second one later cannot ship by
+    # dirzilla has one binary; named here so a second one later cannot ship by
     # accident.
-    BinName = 'rdirstat'
+    BinName = 'dirzilla'
 
     # Target triples to build. A *-windows-msvc target builds with cargo. Any
     # other target builds with cargo zigbuild, which needs zig and

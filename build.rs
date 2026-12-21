@@ -1,4 +1,4 @@
-//! Embeds a Windows version resource in rdirstat.exe, so Explorer's Properties > Details tab
+//! Embeds a Windows version resource in dirzilla.exe, so Explorer's Properties > Details tab
 //! shows the version, product name and copyright from Cargo.toml.
 
 fn main() {
