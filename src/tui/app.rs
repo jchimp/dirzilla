@@ -634,7 +634,7 @@ impl App {
                 Level::Error,
                 format!(
                     "Cannot delete {}:\n{what} on another file system and was not scanned.\n\
-                     Start rdirstat without -x to delete it.",
+                     Start dirzilla without -x to delete it.",
                     path.display()
                 ),
             );
@@ -787,7 +787,7 @@ impl App {
             }
             Err(never) => match never {},
         };
-        let path = self.out_dir.join(format!("rdirstat-{}.svg", stamp()));
+        let path = self.out_dir.join(format!("dirzilla-{}.svg", stamp()));
         match std::fs::write(&path, svg) {
             Ok(()) => self.notify(Level::Info, format!("Saved {}", path.display())),
             Err(e) => self.notify(Level::Error, format!("Cannot save {}: {e}", path.display())),
@@ -800,7 +800,7 @@ impl App {
         let Some(result) = self.result.clone() else {
             return;
         };
-        let out = self.out_dir.join(format!("rdirstat-{}.html", stamp()));
+        let out = self.out_dir.join(format!("dirzilla-{}.html", stamp()));
         self.notify(Level::Info, "Writing HTML report…");
         let (exporter, opener, tx, max_nodes) = (
             Arc::clone(&self.exporter),
@@ -1893,7 +1893,7 @@ mod tests {
                 .map(|e| e.unwrap().path())
                 .filter(|p| {
                     let n = p.file_name().unwrap().to_string_lossy();
-                    n.starts_with("rdirstat-") && n.ends_with(ext)
+                    n.starts_with("dirzilla-") && n.ends_with(ext)
                 })
                 .collect()
         };
@@ -1903,7 +1903,7 @@ mod tests {
         assert_eq!(htmls.len(), 1);
         assert_eq!(*opened.lock().unwrap(), htmls);
         let svg = std::fs::read_to_string(&svgs[0]).unwrap();
-        assert!(svg.contains("rdirstat") && svg.contains("many/"));
+        assert!(svg.contains("dirzilla") && svg.contains("many/"));
         let texts = toast_texts(&app);
         assert!(
             texts

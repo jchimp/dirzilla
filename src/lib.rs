@@ -1,4 +1,4 @@
-//! rdirstat: terminal disk usage browser.
+//! dirzilla: terminal disk usage browser.
 
 pub mod delete;
 pub mod disksize;

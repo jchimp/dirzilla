@@ -59,7 +59,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     .areas(area);
 
     frame.render_widget(
-        Paragraph::new("rdirstat")
+        Paragraph::new("dirzilla")
             .centered()
             .style(Style::new().bg(TITLE_BG).fg(Color::White)),
         title,
@@ -663,7 +663,7 @@ mod tests {
     fn layout_at_root() {
         let app = app();
         let text = lines(&render(&app, 110, 16));
-        assert!(text[0].trim() == "rdirstat");
+        assert!(text[0].trim() == "dirzilla");
         assert!(text[1].contains("root"));
         assert!(text[2].contains("Size on disk  │  Disk 52.0 KB · Apparent 3.6 KB · 13 files"));
         assert!(text[2].contains("scan 1.0s · 0 unreadable"));

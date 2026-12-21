@@ -7,6 +7,9 @@ docs/private/
 
 # Build
 /target/
+dirzilla-*.html
+dirzilla-*.svg
+# Exports made before the rename from rdirstat.
 rdirstat-*.html
 rdirstat-*.svg
 

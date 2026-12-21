@@ -1,44 +1,45 @@
-# rdirstat
+# dirzilla
 
 Terminal disk usage browser, in the spirit of WinDirStat and ncdu. It scans a drive or folder and
 lists folders and files sorted largest first. Toggle the measure between **size on disk**,
 **apparent size**, and **file count**. Export an SVG screenshot or a self-contained HTML report
 with a treemap.
 
-A Rust port of the Python `dirstat` tool. One binary, no runtime needed.
+A Rust port of the Python `dirstat` tool, named rdirstat up to version 0.1.2. One binary, no
+runtime needed.
 Works on Windows, Linux, and macOS.
 
 ## Install
 
-**Windows, no Rust needed:** download `rdirstat-<version>.zip` from the
-[releases page](https://github.com/jchimp/rust-dirstat/releases), unzip it, and double-click
-`install.cmd`. It copies `rdirstat.exe` to `%LOCALAPPDATA%\Programs\rdirstat` and adds that
+**Windows, no Rust needed:** download `dirzilla-<version>.zip` from the
+[releases page](https://github.com/jchimp/dirzilla/releases), unzip it, and double-click
+`install.cmd`. It copies `dirzilla.exe` to `%LOCALAPPDATA%\Programs\dirzilla` and adds that
 folder to your PATH (no admin rights). `install.cmd -Uninstall` removes it.
 
 **From source:** needs a Rust toolchain ([rustup](https://rustup.rs/)), 1.88 or later.
 
 ```sh
-cargo install --git https://github.com/jchimp/rust-dirstat   # from GitHub
+cargo install --git https://github.com/jchimp/dirzilla   # from GitHub
 ```
 
 From a local clone:
 
 ```sh
-git clone https://github.com/jchimp/rust-dirstat
-cd rust-dirstat
+git clone https://github.com/jchimp/dirzilla
+cd dirzilla
 cargo install --path .
 ```
 
 ## Use
 
 ```sh
-rdirstat                      # scan the current folder
-rdirstat C:\                  # scan a drive
-rdirstat ~/projects --out-dir ~/reports      # where s / e exports go
-rdirstat D:\data --export data.html          # no TUI: scan and write the HTML report
-rdirstat D:\data --export data.html --max-nodes 200000
-rdirstat E:\ --threads 1                     # read one folder at a time (spinning disk)
-rdirstat / -x                                # Linux/macOS: skip mounted disks and /proc
+dirzilla                      # scan the current folder
+dirzilla C:\                  # scan a drive
+dirzilla ~/projects --out-dir ~/reports      # where s / e exports go
+dirzilla D:\data --export data.html          # no TUI: scan and write the HTML report
+dirzilla D:\data --export data.html --max-nodes 200000
+dirzilla E:\ --threads 1                     # read one folder at a time (spinning disk)
+dirzilla / -x                                # Linux/macOS: skip mounted disks and /proc
 ```
 
 `--threads N` sets how many folders are read at the same time. The default is the CPU count,
@@ -69,9 +70,9 @@ Bin, so Del also deletes permanently and asks for `Shift+Y`. Links and junctions
 If an item cannot go to the Recycle Bin (too big, network drive), Windows asks before it deletes
 it permanently.
 
-If you quit during a delete, rdirstat waits until it is finished and then prints any errors.
+If you quit during a delete, dirzilla waits until it is finished and then prints any errors.
 
-Esc cancels a running scan. Exports are named `rdirstat-YYYYMMDD-HHMMSS.svg` / `.html`.
+Esc cancels a running scan. Exports are named `dirzilla-YYYYMMDD-HHMMSS.svg` / `.html`.
 
 Exit codes: 0 for success or a cancelled scan, 1 if the scan or the `--export` file failed, 2 for
 wrong arguments.
@@ -101,7 +102,7 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
   On Windows this covers every link-type reparse point, including WSL-style symlinks
   (`IO_REPARSE_TAG_LX_SYMLINK`). The Python version counted those as 0-byte files, so its file
   count can be slightly higher; byte totals are the same.
-- Names that are not valid Unicode show with `�` in place of the bad parts. rdirstat keeps the
+- Names that are not valid Unicode show with `�` in place of the bad parts. dirzilla keeps the
   real name, so the item is scanned and deleted correctly.
 - On Windows, an item whose name ends in a dot or space, or is not valid Unicode, cannot go to
   the Recycle Bin, and neither can an item inside such a folder: Windows could pick a different

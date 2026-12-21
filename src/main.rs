@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use clap::Parser;
 
-use rdirstat::export_html::{DEFAULT_MAX_NODES, export_html};
-use rdirstat::model::{Tree, format_count, format_size};
-use rdirstat::scanner::{Progress, ScanOptions, default_threads, scan};
+use dirzilla::export_html::{DEFAULT_MAX_NODES, export_html};
+use dirzilla::model::{Tree, format_count, format_size};
+use dirzilla::scanner::{Progress, ScanOptions, default_threads, scan};
 
 /// Browse disk usage by size on disk, apparent size, or file count.
 #[derive(Parser)]
-#[command(name = "rdirstat", version)]
+#[command(name = "dirzilla", version)]
 struct Args {
     /// Folder or drive to scan.
     #[arg(default_value = ".")]
@@ -55,7 +55,7 @@ fn parse_threads(s: &str) -> Result<usize, String> {
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("rdirstat: {msg}");
+    eprintln!("dirzilla: {msg}");
     ExitCode::from(2)
 }
 
@@ -93,19 +93,19 @@ fn main() -> ExitCode {
             Err(e) => return fail(format_args!("cannot read the current folder: {e}")),
         },
     };
-    let settings = rdirstat::tui::Settings {
+    let settings = dirzilla::tui::Settings {
         threads,
         max_nodes: args.max_nodes,
         one_file_system: args.one_file_system,
     };
-    match rdirstat::tui::run(root, out_dir, settings) {
+    match dirzilla::tui::run(root, out_dir, settings) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(msg)) => {
             eprintln!("{msg}");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("rdirstat: {e}");
+            eprintln!("dirzilla: {e}");
             ExitCode::FAILURE
         }
     }
@@ -146,7 +146,7 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize, opts: ScanOptions)
         Ok(r) => r,
         Err(e) => {
             eprintln!();
-            eprintln!("rdirstat: cannot scan {}: {e}", root.display());
+            eprintln!("dirzilla: cannot scan {}: {e}", root.display());
             return ExitCode::FAILURE;
         }
     };
@@ -154,7 +154,7 @@ fn headless_export(root: &Path, out: &Path, max_nodes: usize, opts: ScanOptions)
     let written = match export_html(&result, out, max_nodes) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("rdirstat: cannot write {}: {e}", out.display());
+            eprintln!("dirzilla: cannot write {}: {e}", out.display());
             return ExitCode::FAILURE;
         }
     };
@@ -182,7 +182,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(check_export_path(&tmp.path().join("r.html")).is_ok());
         // A plain file name goes to the current folder.
-        assert!(check_export_path(Path::new("rdirstat-test-r.html")).is_ok());
+        assert!(check_export_path(Path::new("dirzilla-test-r.html")).is_ok());
         let err = check_export_path(&tmp.path().join("nope").join("r.html")).unwrap_err();
         assert!(err.contains("does not exist"), "{err}");
         let err = check_export_path(tmp.path()).unwrap_err();
@@ -191,12 +191,12 @@ mod tests {
 
     #[test]
     fn threads_option() {
-        let args = Args::try_parse_from(["rdirstat", "--threads", "3"]).unwrap();
+        let args = Args::try_parse_from(["dirzilla", "--threads", "3"]).unwrap();
         assert_eq!(args.threads, Some(3));
-        assert_eq!(Args::try_parse_from(["rdirstat"]).unwrap().threads, None);
+        assert_eq!(Args::try_parse_from(["dirzilla"]).unwrap().threads, None);
         for bad in ["0", "-1", "two"] {
             // The `=` form, so clap does not read "-1" as a flag.
-            let err = Args::try_parse_from(["rdirstat".to_owned(), format!("--threads={bad}")])
+            let err = Args::try_parse_from(["dirzilla".to_owned(), format!("--threads={bad}")])
                 .err()
                 .unwrap_or_else(|| panic!("--threads {bad} was accepted"));
             assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{bad}");

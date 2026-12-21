@@ -1,5 +1,5 @@
 [package]
-name = "rdirstat"
+name = "dirzilla"
 version = "0.1.2"
 edition = "2024"
 description = "Terminal disk usage browser: size on disk, apparent size, and file count, with HTML export."
@@ -10,8 +10,8 @@ rust-version = "1.88"
 # description come from the fields above.
 [package.metadata.winresource]
 LegalCopyright = "Copyright (c) 2026 Jeremy Champion"
-FileDescription = "rdirstat disk usage browser"
-OriginalFilename = "rdirstat.exe"
+FileDescription = "dirzilla disk usage browser"
+OriginalFilename = "dirzilla.exe"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
