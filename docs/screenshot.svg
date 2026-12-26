@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="990" height="378" viewBox="0 0 990 378">
+<style>text{font-family:"Cascadia Mono",Consolas,"DejaVu Sans Mono",Menlo,monospace;font-size:15px}</style>
+<rect width="990" height="378" fill="#1e1e1e"/>
+<rect x="0" y="0" width="990" height="18" fill="#1f3a57"/>
+<rect x="0" y="18" width="990" height="18" fill="#2d2d30"/>
+<rect x="0" y="72" width="990" height="18" fill="#264f78"/>
+<rect x="0" y="90" width="990" height="18" fill="#252526"/>
+<rect x="0" y="126" width="990" height="18" fill="#252526"/>
+<rect x="0" y="162" width="990" height="18" fill="#252526"/>
+<rect x="0" y="198" width="990" height="18" fill="#252526"/>
+<rect x="0" y="234" width="990" height="18" fill="#252526"/>
+<rect x="0" y="270" width="990" height="18" fill="#252526"/>
+<rect x="0" y="306" width="990" height="18" fill="#252526"/>
+<rect x="0" y="360" width="990" height="18" fill="#2d2d30"/>
+<g style="white-space:pre">
+<text x="459" y="14" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#f2f2f2">dirzilla</text>
+<text x="9" y="32" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">C:\Program</text>
+<text x="108" y="32" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">Files\Git</text>
+<text x="9" y="50" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a" font-weight="bold">Size</text>
+<text x="54" y="50" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a" font-weight="bold">on</text>
+<text x="81" y="50" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a" font-weight="bold">disk</text>
+<text x="135" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">│</text>
+<text x="162" y="50" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">Disk</text>
+<text x="207" y="50" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">429.1</text>
+<text x="261" y="50" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">MB</text>
+<text x="288" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">·</text>
+<text x="306" y="50" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">Apparent</text>
+<text x="387" y="50" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">405.6</text>
+<text x="441" y="50" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">MB</text>
+<text x="468" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">·</text>
+<text x="486" y="50" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">9,514</text>
+<text x="540" y="50" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">files</text>
+<text x="594" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">·</text>
+<text x="612" y="50" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">854</text>
+<text x="648" y="50" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">folders</text>
+<text x="729" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">│</text>
+<text x="756" y="50" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">scan</text>
+<text x="801" y="50" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">0.1s</text>
+<text x="846" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">·</text>
+<text x="864" y="50" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">0</text>
+<text x="882" y="50" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#8a8a8a">unreadable</text>
+<text x="18" y="68" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Name</text>
+<text x="549" y="68" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">%</text>
+<text x="756" y="68" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Size</text>
+<text x="801" y="68" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">on</text>
+<text x="828" y="68" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">disk</text>
+<text x="873" y="68" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Files</text>
+<text x="927" y="68" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Folders</text>
+<text x="18" y="86" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">mingw64/</text>
+<text x="522" y="86" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">52.9</text>
+<text x="567" y="86" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#3a96dd">██████████▋</text>
+<text x="792" y="86" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">226.8</text>
+<text x="846" y="86" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">MB</text>
+<text x="873" y="86" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">4,554</text>
+<text x="963" y="86" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">191</text>
+<text x="18" y="104" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">usr/</text>
+<text x="522" y="104" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">45.0</text>
+<text x="567" y="104" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3a96dd">█████████</text>
+<text x="792" y="104" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">193.3</text>
+<text x="846" y="104" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">MB</text>
+<text x="873" y="104" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">4,893</text>
+<text x="963" y="104" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">644</text>
+<text x="18" y="122" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">unins000.exe</text>
+<text x="531" y="122" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1.0</text>
+<text x="567" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3a96dd">▎</text>
+<text x="810" y="122" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">4.2</text>
+<text x="846" y="122" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">MB</text>
+<text x="909" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="140" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">unins000.dat</text>
+<text x="531" y="140" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.4</text>
+<text x="567" y="140" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3a96dd">▏</text>
+<text x="810" y="140" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1.8</text>
+<text x="846" y="140" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">MB</text>
+<text x="909" y="140" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="158" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">etc/</text>
+<text x="531" y="158" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.4</text>
+<text x="567" y="158" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3a96dd">▏</text>
+<text x="810" y="158" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1.7</text>
+<text x="846" y="158" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">MB</text>
+<text x="900" y="158" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">42</text>
+<text x="972" y="158" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">10</text>
+<text x="18" y="176" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">cmd/</text>
+<text x="531" y="176" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.1</text>
+<text x="792" y="176" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">548.0</text>
+<text x="846" y="176" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="900" y="176" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">11</text>
+<text x="981" y="176" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0</text>
+<text x="18" y="194" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">ReleaseNotes.html</text>
+<text x="531" y="194" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.1</text>
+<text x="792" y="194" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">300.0</text>
+<text x="846" y="194" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="194" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="212" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">bin/</text>
+<text x="531" y="212" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="792" y="212" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">144.0</text>
+<text x="846" y="212" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="212" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">3</text>
+<text x="981" y="212" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0</text>
+<text x="18" y="230" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">git-bash.exe</text>
+<text x="531" y="230" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="792" y="230" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">136.0</text>
+<text x="846" y="230" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="230" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="248" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">git-cmd.exe</text>
+<text x="531" y="248" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="792" y="248" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">136.0</text>
+<text x="846" y="248" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="248" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="266" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">unins000.msg</text>
+<text x="531" y="266" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="801" y="266" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">28.0</text>
+<text x="846" y="266" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="266" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="284" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">LICENSE.txt</text>
+<text x="531" y="284" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="801" y="284" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">20.0</text>
+<text x="846" y="284" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="284" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">1</text>
+<text x="18" y="302" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">dev/</text>
+<text x="531" y="302" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="801" y="302" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">16.0</text>
+<text x="846" y="302" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">KB</text>
+<text x="909" y="302" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">4</text>
+<text x="981" y="302" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">2</text>
+<text x="18" y="320" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4" font-weight="bold">tmp/</text>
+<text x="531" y="320" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0.0</text>
+<text x="837" y="320" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0</text>
+<text x="855" y="320" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">B</text>
+<text x="909" y="320" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0</text>
+<text x="981" y="320" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">0</text>
+<text x="9" y="374" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Enter</text>
+<text x="63" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Open</text>
+<text x="117" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Bksp</text>
+<text x="162" y="374" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Up</text>
+<text x="198" y="374" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Space</text>
+<text x="252" y="374" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Select</text>
+<text x="324" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">v</text>
+<text x="342" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">List</text>
+<text x="396" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">m</text>
+<text x="414" y="374" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Metric</text>
+<text x="486" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">s</text>
+<text x="504" y="374" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">SVG</text>
+<text x="549" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">e</text>
+<text x="567" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">HTML</text>
+<text x="621" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">r</text>
+<text x="639" y="374" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Rescan</text>
+<text x="711" y="374" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">Del</text>
+<text x="747" y="374" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Delete</text>
+<text x="819" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">?</text>
+<text x="837" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Help</text>
+<text x="891" y="374" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#4fc1ff" font-weight="bold">q</text>
+<text x="909" y="374" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d4">Quit</text>
+</g>
+</svg>

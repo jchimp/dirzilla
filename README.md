@@ -3,11 +3,20 @@
 Terminal disk usage browser, in the spirit of WinDirStat and ncdu. It scans a drive or folder and
 lists folders and files sorted largest first. Toggle the measure between **size on disk**,
 **apparent size**, and **file count**. Export an SVG screenshot or a self-contained HTML report
-with a treemap.
+with a treemap. You can also select items and delete them, to the Recycle Bin or permanently.
 
-A Rust port of the Python `dirstat` tool, named rdirstat up to version 0.1.2. One binary, no
-runtime needed.
-Works on Windows, Linux, and macOS.
+![dirzilla showing the contents of a folder, largest first](docs/screenshot.svg)
+
+One binary, written in Rust, with no runtime to install. It does not use the network and does
+not collect data.
+
+| System | State |
+|---|---|
+| Windows | Ready-made download. Built and tested on every change. |
+| Linux | Build from source. Built and tested on every change. |
+| macOS | Build from source. Compile-checked only; not tested on a Mac. |
+
+Versions up to 0.1.2 were named rdirstat.
 
 ## Install
 
@@ -16,7 +25,15 @@ Works on Windows, Linux, and macOS.
 `install.cmd`. It copies `dirzilla.exe` to `%LOCALAPPDATA%\Programs\dirzilla` and adds that
 folder to your PATH (no admin rights). `install.cmd -Uninstall` removes it.
 
-**From source:** needs a Rust toolchain ([rustup](https://rustup.rs/)), 1.88 or later.
+The program is not code-signed, so Windows SmartScreen can show a warning the first time. Each
+release has a `.sha256` file next to the zip. To check the download, compare it with the output
+of this PowerShell command:
+
+```powershell
+(Get-FileHash dirzilla-<version>.zip -Algorithm SHA256).Hash.ToLower()
+```
+
+**Linux, macOS, or Windows from source:** needs a Rust toolchain ([rustup](https://rustup.rs/)), 1.88 or later.
 
 ```sh
 cargo install --git https://github.com/jchimp/dirzilla   # from GitHub
@@ -100,8 +117,7 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
 
 - Symlinks and junctions are listed with size 0 and never followed (no loops, no double counting).
   On Windows this covers every link-type reparse point, including WSL-style symlinks
-  (`IO_REPARSE_TAG_LX_SYMLINK`). The Python version counted those as 0-byte files, so its file
-  count can be slightly higher; byte totals are the same.
+  (`IO_REPARSE_TAG_LX_SYMLINK`).
 - Names that are not valid Unicode show with `�` in place of the bad parts. dirzilla keeps the
   real name, so the item is scanned and deleted correctly.
 - On Windows, an item whose name ends in a dot or space, or is not valid Unicode, cannot go to
@@ -126,13 +142,17 @@ Units are 1024-based with Explorer-style names (1 KB = 1024 bytes).
 
 ```sh
 cargo test
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo run -- .
 ```
 
 Build and release details: [scripts/BUILD.md](scripts/BUILD.md) and
 [scripts/RELEASE.md](scripts/RELEASE.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+
+Bug reports and pull requests are welcome on the
+[issues page](https://github.com/jchimp/dirzilla/issues). For a bug, give the operating system,
+the dirzilla version (`dirzilla --version`), and the steps that show it.
 
 ## License
 
