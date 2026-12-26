@@ -21,23 +21,6 @@ repo root.
 gh auth login
 ```
 
-## First release (0.1.0)
-
-`Cargo.toml` is already at `0.1.0` and `CHANGELOG.md` already has a `0.1.0`
-section, so there is no version to write. `-Version 0.1.0` would refuse,
-because the manifest is already at that number. Merge the PR that adds the
-changelog, then:
-
-```powershell
-git switch main
-git pull
-.\scripts\release.ps1 -Publish                   # rehearse
-.\scripts\release.ps1 -Publish -Apply            # do it
-```
-
-If the release day is not the date on the `0.1.0` heading in `CHANGELOG.md`,
-change the date before you merge.
-
 ## Cutting a release
 
 ```powershell

@@ -86,10 +86,6 @@ git push origin HEAD
 .\scripts\release.ps1 -Publish -Apply            # do it
 ```
 
-For the first release, `Cargo.toml` already says `0.1.0` and `CHANGELOG.md`
-already has a `0.1.0` section, so skip `-Version` and go straight to
-`-Publish`.
-
 Every cargo command runs with `--locked`. Without it cargo would rewrite a
 stale `Cargo.lock`, the tree would be dirty, and `-Tag` would refuse to tag
 after the whole build had run.
