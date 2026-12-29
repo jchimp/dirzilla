@@ -5,6 +5,8 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+## 0.2.1 (2026-12-28)
+
 - New: a ready-made Linux download, `dirzilla-<version>-x86_64-unknown-linux-musl.tar.gz`. The
   binary is static and runs on any x86_64 distro. `install.sh` in the archive copies it to
   `~/.local/bin`; `./install.sh --uninstall` removes it.

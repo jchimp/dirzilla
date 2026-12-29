@@ -1,6 +1,6 @@
 [package]
 name = "dirzilla"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Terminal disk usage browser: size on disk, apparent size, and file count, with HTML export."
 license = "MIT"
