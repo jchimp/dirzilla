@@ -5,6 +5,12 @@ release notes. Add new notes under `## Unreleased`.
 
 ## Unreleased
 
+- New: a ready-made Linux download, `dirzilla-<version>-x86_64-unknown-linux-musl.tar.gz`. The
+  binary is static and runs on any x86_64 distro. `install.sh` in the archive copies it to
+  `~/.local/bin`; `./install.sh --uninstall` removes it.
+- The Windows download is now named `dirzilla-<version>-x86_64-pc-windows-msvc.zip`. Its
+  contents are the same.
+
 ## 0.2.0 (2026-12-20)
 
 - Renamed from rdirstat to dirzilla. The command is now `dirzilla`, exports are named
