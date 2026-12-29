@@ -13,25 +13,38 @@ not collect data.
 | System | State |
 |---|---|
 | Windows | Ready-made download. Built and tested on every change. |
-| Linux | Build from source. Built and tested on every change. |
+| Linux | Ready-made download for x86_64. Built and tested on every change. |
 | macOS | Build from source. Compile-checked only; not tested on a Mac. |
 
 Versions up to 0.1.2 were named rdirstat.
 
 ## Install
 
-**Windows, no Rust needed:** download `dirzilla-<version>.zip` from the
+**Windows, no Rust needed:** download `dirzilla-<version>-x86_64-pc-windows-msvc.zip` from the
 [releases page](https://github.com/jchimp/dirzilla/releases), unzip it, and double-click
 `install.cmd`. It copies `dirzilla.exe` to `%LOCALAPPDATA%\Programs\dirzilla` and adds that
 folder to your PATH (no admin rights). `install.cmd -Uninstall` removes it.
 
 The program is not code-signed, so Windows SmartScreen can show a warning the first time. Each
-release has a `.sha256` file next to the zip. To check the download, compare it with the output
-of this PowerShell command:
+release has a `.sha256` file next to each download. To check the zip, compare that file with the
+output of this PowerShell command:
 
 ```powershell
-(Get-FileHash dirzilla-<version>.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash dirzilla-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLower()
 ```
+
+**Linux x86_64, no Rust needed:** download `dirzilla-<version>-x86_64-unknown-linux-musl.tar.gz`
+and its `.sha256` file from the same page. The binary is static, so it runs on any distro.
+
+```sh
+sha256sum -c dirzilla-<version>-x86_64-unknown-linux-musl.tar.gz.sha256
+mkdir dirzilla && tar -xzf dirzilla-<version>-x86_64-unknown-linux-musl.tar.gz -C dirzilla
+cd dirzilla && ./install.sh
+```
+
+`install.sh` copies `dirzilla` to `~/.local/bin` (no root rights). If that folder is not on your
+PATH, it prints the line to add. `./install.sh --uninstall` removes it, and `--dry-run` shows
+what would be done.
 
 **Linux, macOS, or Windows from source:** needs a Rust toolchain ([rustup](https://rustup.rs/)), 1.88 or later.
 

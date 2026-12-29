@@ -29,10 +29,10 @@
     # cargo-zigbuild installed, and the target added with rustup:
     #   rustup target add x86_64-unknown-linux-musl
     #   cargo install --locked cargo-zigbuild
-    # More than one target needs PackageMode = 'artifacts'.
+    # More than one target needs PackageMode = 'archives' or 'artifacts'.
     Targets = @(
         'x86_64-pc-windows-msvc'
-        # 'x86_64-unknown-linux-musl'    # static Linux binary, runs on any distro
+        'x86_64-unknown-linux-musl'    # static Linux binary, runs on any distro
     )
 
     # Extra arguments for every cargo build, such as @('--features', 'x').
@@ -53,21 +53,35 @@
     # and never at anything you edit by hand. Must be gitignored.
     BuildDir = 'dist'
 
-    # Extra files and directories folded into the zip alongside the binary.
-    # Only used when PackageMode is 'zip'. A trailing slash means "recurse this
-    # directory"; it lands in the zip under its own name. Every entry must
-    # exist or the release fails before it builds.
+    # Extra files and directories packed into every archive alongside the
+    # binary. Used when PackageMode is 'zip' or 'archives'. A trailing slash
+    # means "recurse this directory"; it lands in the archive under its own
+    # name. Every entry must exist or the release fails before it builds.
     ExtraPayload = @(
         'README.md'
         'LICENSE'
+    )
+
+    # Extra files for the archives of Windows targets only. 'archives' mode.
+    ExtraPayloadWindows = @(
         'scripts/install.ps1'    # lands at the zip root, next to the exe
         'scripts/install.cmd'    # double-click wrapper for install.ps1
     )
 
+    # Extra files for the archives of every other target. 'archives' mode.
+    # A script here must have LF line ends, or the release stops.
+    ExtraPayloadUnix = @(
+        'scripts/install.sh'     # lands at the archive root, next to the binary
+    )
+
     # 'zip' puts the binary of the one target plus ExtraPayload into
     # <ProjectName>-<version>.zip.
+    # 'archives' makes one archive per target, named
+    # <ProjectName>-<version>-<target>: a .zip for Windows, and a .tar.gz for
+    # anything else, which keeps the execute bit that a zip made on Windows
+    # cannot hold. Each holds the binary, ExtraPayload and the extra payload
+    # of its own kind.
     # 'artifacts' uploads each target's binary as it is, named
-    # <ProjectName>-<version>-<target>[.exe]. Use it for several targets, and
-    # for Linux: a zip made on Windows has no execute bit.
-    PackageMode = 'zip'
+    # <ProjectName>-<version>-<target>[.exe], with no extra payload.
+    PackageMode = 'archives'
 }

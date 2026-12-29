@@ -1,2 +1,5 @@
 # cmd.exe misreads a batch file with LF line endings, so keep install.cmd CRLF on every checkout.
 *.cmd text eol=crlf
+# Linux reads the CR of a CRLF line end as part of the interpreter name ("bad interpreter"), so
+# keep install.sh LF on every checkout. release.ps1 stops if it is not.
+*.sh text eol=lf

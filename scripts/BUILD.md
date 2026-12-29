@@ -14,15 +14,19 @@ No `rust-toolchain.toml`: any stable toolchain at 1.88 or later builds it.
 1.88 is the highest `rust-version` among the dependencies, not a limit of
 dirzilla's own code. A dependency update can raise it.
 
-The release builds Windows only (`x86_64-pc-windows-msvc`). To add a static
-Linux binary later, install the tools once per machine, then add the target to
-`Targets` and set `PackageMode = 'artifacts'` in `release.settings.psd1`:
+The release builds two targets on the Windows workstation:
+`x86_64-pc-windows-msvc` with `cargo build`, and a static Linux binary,
+`x86_64-unknown-linux-musl`, with `cargo zigbuild`. The Linux build needs these
+tools, installed once per machine:
 
 ```powershell
 rustup target add x86_64-unknown-linux-musl
 winget install zig.zig
 cargo install --locked cargo-zigbuild
 ```
+
+Open a new terminal after `winget install zig.zig`, so that `zig` is on PATH.
+The release script checks for all three before it builds.
 
 ## Dev loop
 
@@ -44,7 +48,7 @@ Quit the TUI with `q` or `Ctrl+C`. If it crashes and leaves the terminal in
 raw mode, run `reset` on Linux or macOS; on Windows, close the tab.
 
 The HTML report template (`assets/report_template.html`) is compiled into the
-binary, so the release zip needs no data files.
+binary, so the release archives need no data files.
 
 ## Where the version lives
 
@@ -58,7 +62,7 @@ Three things read it at build time, so none of them needs a separate edit:
   `dirzilla.exe`. Explorer shows them under Properties > Details. The
   copyright and description strings are in `[package.metadata.winresource]`
   in `Cargo.toml`. On a non-Windows target `build.rs` does nothing.
-- The release file name, `dirzilla-<version>.zip`.
+- The release file names, `dirzilla-<version>-<target>.zip` and `.tar.gz`.
 
 `-Version` also refreshes `Cargo.lock` with `cargo update --workspace`. The lock
 records the crate's own version, so a bump without it leaves the lock stale and
@@ -97,15 +101,32 @@ creates them when it needs them.
 
 ## Package
 
-One target, `PackageMode = 'zip'`:
+Two targets, `PackageMode = 'archives'`: one archive per target, each with a
+`.sha256` file next to it.
 
 ```
-release/dirzilla-0.2.0.zip           dirzilla.exe, install.cmd, install.ps1, README.md, LICENSE
-release/dirzilla-0.2.0.zip.sha256
+release/dirzilla-0.3.0-x86_64-pc-windows-msvc.zip
+    dirzilla.exe, install.cmd, install.ps1, README.md, LICENSE
+release/dirzilla-0.3.0-x86_64-unknown-linux-musl.tar.gz
+    dirzilla, install.sh, README.md, LICENSE
 ```
 
-`ExtraPayload` entries land at the zip root by file name, so
-`scripts/install.ps1` is `install.ps1` in the zip.
+`ExtraPayload` goes into every archive. `ExtraPayloadWindows` goes into the
+`.zip` only, and `ExtraPayloadUnix` into the `.tar.gz` only. Entries land at
+the archive root by file name, so `scripts/install.ps1` is `install.ps1` in
+the zip.
+
+The Linux archive is a `.tar.gz` because a zip made on Windows cannot hold the
+execute bit. The script writes the tar itself and marks the binary, and any
+file that starts with `#!`, as mode 755. So `dirzilla` and `install.sh` run
+directly after `tar -xzf`, with no `chmod`.
+
+`install.sh` copies every Linux program (ELF file) next to it to
+`~/.local/bin`. It takes `--uninstall` and `--dry-run`. It does not edit shell
+startup files: if `~/.local/bin` is not on PATH, it prints the line to add. It
+is POSIX `sh`, not bash, so it also runs on Alpine. It must keep LF line
+endings; `.gitattributes` makes sure of that, and the release stops before the
+build if it has CRLF.
 
 `install.ps1` copies every `.exe` next to it to `%LOCALAPPDATA%\Programs\dirzilla`,
 removes the download mark, and adds that folder to the user PATH.
@@ -149,6 +170,9 @@ Not set, on purpose:
 | `links the Visual C++ runtime dynamically` | `RUSTFLAGS` set, or `build.rustflags` in `.cargo/config.toml` | Clear `RUSTFLAGS`, or move the flags to `[target.<triple>]` |
 | `--version printed ... which does not contain` | The binary hard-codes a version | Use clap's `#[command(version)]` |
 | `more than one binary` | `BinName` cleared and a second binary added | Set `BinName = 'dirzilla'` |
+| `needs zig on PATH` | zig is not installed, or the terminal is older than the install | `winget install zig.zig`, then open a new terminal |
+| `Rust target ... is not installed` | The Linux target was never added on this machine | `rustup target add x86_64-unknown-linux-musl` |
+| `is a script ... with CRLF line ends` | `install.sh` was saved with Windows line ends | Save it with LF. `.gitattributes` has `*.sh text eol=lf` |
 | Packaging retries then fails | Antivirus or Dropbox holding the exe open | Exclude `target/`, `dist/` and `release/` from Dropbox sync |
 
 `symlink_not_followed` prints `skipped: cannot create a symlink here` and

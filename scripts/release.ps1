@@ -22,6 +22,9 @@
     machine can run it, to check that it carries the release version.
 
     $PackageMode 'zip' zips the binary of the one target with $ExtraPayload.
+    'archives' makes one archive per target, a .zip for Windows and a .tar.gz
+    for anything else, each with the binary, $ExtraPayload and the extra
+    payload of its own kind ($ExtraPayloadWindows or $ExtraPayloadUnix).
     'artifacts' uploads each target's binary unzipped, named
     <ProjectName>-<version>-<target>. Publishing to crates.io is a separate
     decision and deliberately not done here - see BUILD.md.
@@ -67,7 +70,7 @@
     current one, or that git has already tagged.
 
 .PARAMETER OutDir
-    Where the zip lands. Defaults to release/ at the repo root.
+    Where the zip or the archives land. Defaults to release/ at the repo root.
 
 .PARAMETER ReleaseBranch
     Branch releases are cut from. Defaults to the remote's default branch.
@@ -186,6 +189,8 @@ $SettingsSchema = @(
     @{ Name = 'VersionCheck';     Type = 'bool';     Default = $true }
     @{ Name = 'BuildDir';         Type = 'string' }
     @{ Name = 'ExtraPayload';     Type = 'string[]' }
+    @{ Name = 'ExtraPayloadWindows'; Type = 'string[]'; Default = @() }
+    @{ Name = 'ExtraPayloadUnix';    Type = 'string[]'; Default = @() }
     @{ Name = 'PackageMode';      Type = 'string' }
 )
 # ---------------------------------------------------------------------------
@@ -490,14 +495,67 @@ function Assert-ExtraPayload {
         Every entry in $ExtraPayload has to exist, checked before anything is
         built. A typo here would otherwise produce a quietly thinner zip that
         still looks like a successful release.
+
+        $Entries is $ExtraPayload unless the caller has more than one list,
+        as 'archives' mode does.
     #>
-    foreach ($entry in $ExtraPayload) {
+    param([string[]]$Entries = $ExtraPayload)
+
+    foreach ($entry in $Entries) {
         $rel = $entry.TrimEnd('/', '\')
         if (-not $rel) { throw "Empty entry in the ExtraPayload list." }
         Get-RepoPath $rel | Out-Null
     }
-    if (@($ExtraPayload).Count -gt 0) {
-        Write-Note "$(@($ExtraPayload).Count) extra payload entries resolved"
+    if (@($Entries).Count -gt 0) {
+        Write-Note "$(@($Entries).Count) extra payload entries resolved"
+    }
+}
+
+function Test-StartsWithShebang {
+    <# True if the file starts with #!, which is how Linux knows it is a script. #>
+    param([Parameter(Mandatory)][string]$Path)
+
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open,
+                                     [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try { return ($stream.ReadByte() -eq 0x23 -and $stream.ReadByte() -eq 0x21) }
+    finally { $stream.Dispose() }
+}
+
+function Assert-UnixScriptLineEndings {
+    <#
+        Stops when a script bound for a .tar.gz has CRLF line ends. Linux
+        reads the carriage return as part of the interpreter name, so
+        "#!/bin/sh" fails with "bad interpreter" on the machine the archive
+        was made for. Git on Windows checks files out with CRLF by default,
+        so this is the usual state of an install.sh, not a rare one.
+
+        Reported, not converted: the file in the repo is what is wrong, and a
+        release that repaired it silently would hide that.
+    #>
+    param(
+        [string[]]$Entries = @(),
+        [switch]$Soft
+    )
+
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+
+    foreach ($entry in $Entries) {
+        $rel    = $entry.TrimEnd('/', '\')
+        $source = Get-RepoPath $rel
+        $files  = if (Test-Path -LiteralPath $source -PathType Container) {
+            @(Get-ChildItem -LiteralPath $source -Recurse -File | ForEach-Object { $_.FullName })
+        } else { @($source) }
+
+        foreach ($file in $files) {
+            if (-not (Test-StartsWithShebang -Path $file)) { continue }
+            if (-not [System.IO.File]::ReadAllText($file, $latin1).Contains("`r`n")) { continue }
+
+            $shown = ConvertTo-RepoRelativePath $file
+            $msg = ("$shown is a script (it starts with #!) with CRLF line ends, so it will not " +
+                    "run on Linux. Save it with LF line ends, and add a line such as " +
+                    "'*.sh text eol=lf' to .gitattributes so git keeps it that way.")
+            if ($Soft) { Write-Warn "would fail: $msg" } else { throw $msg }
+        }
     }
 }
 
@@ -608,9 +666,15 @@ function New-StagingTree {
         A trailing slash on an $ExtraPayload entry means "recurse this
         directory", and it lands in the zip under its own name.
 
+        $Payload is $ExtraPayload unless the caller has more than one list,
+        as 'archives' mode does.
+
         The caller is responsible for removing the returned directory.
     #>
-    param([Parameter(Mandatory)][string]$BuildOutput)
+    param(
+        [Parameter(Mandatory)][string]$BuildOutput,
+        [string[]]$Payload = $ExtraPayload
+    )
 
     $staging = Join-Path ([System.IO.Path]::GetTempPath()) ("release-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $staging -Force | Out-Null
@@ -621,7 +685,7 @@ function New-StagingTree {
         }
         Copy-Item -Path (Join-Path $BuildOutput '*') -Destination $staging -Recurse -Force
 
-        foreach ($entry in $ExtraPayload) {
+        foreach ($entry in $Payload) {
             $isDir  = $entry -match '[/\\]$'
             $rel    = $entry.TrimEnd('/', '\')
             $source = Get-RepoPath $rel
@@ -707,6 +771,144 @@ function New-ReleaseZip {
     # without producing a file.
     if (-not (Test-Path -LiteralPath $ZipPath)) {
         throw "Packaging reported success but $ZipPath does not exist."
+    }
+}
+
+function New-TarHeader {
+    <#
+        One 512-byte ustar header. The name is stored as UTF-8. A name over
+        100 bytes is split at a slash into the prefix field (155 bytes) and
+        the name field, which is as far as ustar goes.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][long]$Size,
+        [Parameter(Mandatory)][string]$Mode,
+        [Parameter(Mandatory)][long]$MTime
+    )
+
+    $utf8   = New-Object System.Text.UTF8Encoding($false)
+    $ascii  = [System.Text.Encoding]::ASCII
+    $name   = $Name
+    $prefix = ''
+
+    if ($utf8.GetByteCount($name) -gt 100) {
+        $split = -1
+        for ($i = $Name.IndexOf('/'); $i -ge 0; $i = $Name.IndexOf('/', $i + 1)) {
+            if ($utf8.GetByteCount($Name.Substring(0, $i)) -le 155 -and
+                $utf8.GetByteCount($Name.Substring($i + 1)) -le 100) { $split = $i; break }
+        }
+        if ($split -lt 0) { throw "Path is too long for a tar archive: $Name" }
+        $prefix = $Name.Substring(0, $split)
+        $name   = $Name.Substring($split + 1)
+    }
+    if ($Size -ge 8GB) { throw "File is too large for a tar archive: $Name" }
+
+    $header = New-Object byte[] 512
+    $fields = @(
+        @{ At = 0;   Bytes = $utf8.GetBytes($name) }
+        @{ At = 100; Bytes = $ascii.GetBytes($Mode.PadLeft(7, '0')) }
+        @{ At = 108; Bytes = $ascii.GetBytes('0000000') }                                    # uid
+        @{ At = 116; Bytes = $ascii.GetBytes('0000000') }                                    # gid
+        @{ At = 124; Bytes = $ascii.GetBytes([Convert]::ToString($Size, 8).PadLeft(11, '0')) }
+        @{ At = 136; Bytes = $ascii.GetBytes([Convert]::ToString($MTime, 8).PadLeft(11, '0')) }
+        @{ At = 148; Bytes = $ascii.GetBytes('        ') }                                   # checksum, as spaces for now
+        @{ At = 156; Bytes = $ascii.GetBytes('0') }                                          # a regular file
+        @{ At = 257; Bytes = $ascii.GetBytes('ustar') }
+        @{ At = 263; Bytes = $ascii.GetBytes('00') }
+        @{ At = 345; Bytes = $utf8.GetBytes($prefix) }
+    )
+    foreach ($f in $fields) { [Array]::Copy($f.Bytes, 0, $header, $f.At, $f.Bytes.Length) }
+
+    $sum = 0
+    foreach ($b in $header) { $sum += $b }
+    $check = $ascii.GetBytes([Convert]::ToString($sum, 8).PadLeft(6, '0'))
+    [Array]::Copy($check, 0, $header, 148, 6)
+    $header[154] = 0
+    $header[155] = 0x20
+
+    return ,$header
+}
+
+function New-ReleaseTarGz {
+    <#
+        Writes $SourceDir as a .tar.gz, for a release that Linux or macOS
+        unpacks.
+
+        Written here, not with tar.exe, because of the execute bit. Windows
+        has no such bit, so tar.exe stores a Linux binary as a plain file and
+        it fails with "Permission denied" until someone runs chmod. Here the
+        mode is chosen per file: 755 for the names in $Executable and for any
+        file that starts with #!, 644 for the rest.
+
+        Owner and group are 0 with no names, so an unpack as root gives root
+        the files and an unpack as anyone else gives them to that user.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$SourceDir,
+        [Parameter(Mandatory)][string]$TarPath,
+
+        # Entry names (forward slashes, relative to $SourceDir) to mark 755.
+        [string[]]$Executable = @()
+    )
+
+    if (Test-Path -LiteralPath $TarPath) { Remove-Item -LiteralPath $TarPath -Force }
+
+    $prefix = (Resolve-Path -LiteralPath $SourceDir).Path.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $files  = @(Get-ChildItem -LiteralPath $SourceDir -Recurse -File | Sort-Object FullName)
+    $epoch  = New-Object System.DateTime(1970, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc)
+
+    if ($files.Count -eq 0) { throw "Nothing to package: $SourceDir is empty." }
+
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        try {
+            $out  = [System.IO.File]::Open($TarPath, [System.IO.FileMode]::Create)
+            $gzip = New-Object System.IO.Compression.GZipStream(
+                        $out, [System.IO.Compression.CompressionLevel]::Optimal)
+            try {
+                foreach ($file in $files) {
+                    $entryName = $file.FullName.Substring($prefix.Length).Replace('\', '/')
+                    $mode = if ($Executable -ccontains $entryName -or
+                                (Test-StartsWithShebang -Path $file.FullName)) { '755' } else { '644' }
+
+                    $src = [System.IO.File]::Open($file.FullName, [System.IO.FileMode]::Open,
+                                                 [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+                    try {
+                        # The size comes from the open stream, so the header
+                        # cannot disagree with the bytes that follow it.
+                        $size  = $src.Length
+                        $mtime = [long]($file.LastWriteTimeUtc - $epoch).TotalSeconds
+                        [byte[]]$header = New-TarHeader -Name $entryName -Size $size -Mode $mode -MTime $mtime
+                        $gzip.Write($header, 0, 512)
+                        $src.CopyTo($gzip)
+                    }
+                    finally { $src.Dispose() }
+
+                    # Each file is padded to a whole 512-byte block.
+                    $pad = (512 - ($size % 512)) % 512
+                    if ($pad -gt 0) { $gzip.Write((New-Object byte[] $pad), 0, $pad) }
+                }
+                # Two empty blocks mark the end of the archive.
+                $gzip.Write((New-Object byte[] 1024), 0, 1024)
+            }
+            finally {
+                $gzip.Dispose()
+                $out.Dispose()
+            }
+            break
+        }
+        catch [System.IO.IOException] {
+            if (Test-Path -LiteralPath $TarPath) { Remove-Item -LiteralPath $TarPath -Force }
+            if ($attempt -ge 5) { throw "Could not package after $attempt attempts: $($_.Exception.Message)" }
+            Write-Warn "packaging attempt $attempt hit a locked file; retrying in 3s"
+            Start-Sleep -Seconds 3
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $TarPath)) {
+        throw "Packaging reported success but $TarPath does not exist."
     }
 }
 
@@ -1445,11 +1647,17 @@ function Find-ExistingAssets {
     param(
         [Parameter(Mandatory)][string]$ReleaseVersion,
         [Parameter(Mandatory)][string]$ZipPath,
-        [Parameter(Mandatory)][string]$ArtifactDir
+        [Parameter(Mandatory)][string]$ArtifactDir,
+
+        # 'archives' mode only: the archive each target gets.
+        [string[]]$ArchivePaths = @()
     )
 
     if ($PackageMode -eq 'zip') {
         $artifacts = @($ZipPath)
+    }
+    elseif ($PackageMode -eq 'archives') {
+        $artifacts = @($ArchivePaths)
     }
     else {
         if (-not (Test-Path -LiteralPath $ArtifactDir)) { return }
@@ -1775,20 +1983,27 @@ function Assert-RustReady {
         $problems.Add("cargo is not on PATH. Install Rust from https://rustup.rs.")
     }
     else {
-        $targets = @($Targets | Where-Object { $_ })
-        if ($targets.Count -eq 0) {
+        $wanted = @($Targets | Where-Object { $_ })
+        if ($wanted.Count -eq 0) {
             $problems.Add("Targets is empty. List at least one, such as 'x86_64-pc-windows-msvc'.")
         }
-        if ($PackageMode -eq 'zip' -and $targets.Count -gt 1) {
+        if ($PackageMode -eq 'zip' -and $wanted.Count -gt 1) {
             $problems.Add("PackageMode is 'zip', which holds one binary, but Targets lists " +
-                          "$($targets.Count). Set PackageMode = 'artifacts' to upload one binary per target.")
+                          "$($wanted.Count). Set PackageMode = 'archives' for one archive per " +
+                          "target, or 'artifacts' to upload each binary as it is.")
+        }
+        if ($PackageMode -ne 'archives' -and
+            (@($ExtraPayloadWindows).Count + @($ExtraPayloadUnix).Count) -gt 0) {
+            Write-Warn ("ExtraPayloadWindows and ExtraPayloadUnix are used only when PackageMode " +
+                        "is 'archives'. They are ignored here.")
         }
 
-        $infos = @($targets | ForEach-Object { Get-TargetInfo $_ })
+        $infos = @($wanted | ForEach-Object { Get-TargetInfo $_ })
 
         if ($PackageMode -eq 'zip' -and @($infos | Where-Object { -not $_.Windows }).Count -gt 0) {
             Write-Warn ("a zip made on Windows has no execute bit, so a Linux binary in it needs " +
-                        "chmod +x after unzip. PackageMode = 'artifacts' avoids the zip.")
+                        "chmod +x after unzip. PackageMode = 'archives' packs it as a .tar.gz, " +
+                        "which keeps the bit.")
         }
 
         # The host target is always there; anything else has to be added.
@@ -1828,7 +2043,7 @@ function Assert-RustReady {
         try {
             $meta = Get-CargoMetadata
             $bin  = Resolve-BinName
-            Write-Note "binary: $bin, targets: $($targets -join ', ')"
+            Write-Note "binary: $bin, targets: $($wanted -join ', ')"
 
             $lock = Join-Path $meta.workspace_root 'Cargo.lock'
             if (-not (Test-Path -LiteralPath $lock)) {
@@ -1920,6 +2135,10 @@ function Get-ArtifactName {
     # One binary in a zip keeps the name users type. One of several uploaded
     # side by side needs the version and target in its name to be told apart.
     if ($PackageMode -eq 'zip') { return "$Bin$($Info.Ext)" }
+
+    # One archive per target: the plain name again, in a directory per target
+    # so that two targets' binaries can both be called $Bin.
+    if ($PackageMode -eq 'archives') { return "$($Info.Triple)\$Bin$($Info.Ext)" }
     return "$ProjectName-$ReleaseVersion-$($Info.Triple)$($Info.Ext)"
 }
 
@@ -2001,7 +2220,10 @@ function Invoke-ProjectBuild {
     New-Item -ItemType Directory -Path $outPath -Force | Out-Null
 
     foreach ($i in $infos) {
-        $cargoArgs = @(
+        # Not named $cargoArgs: PowerShell names ignore case, so that would be
+        # the $CargoArgs setting, and each target after the first would get
+        # the arguments of the one before it as well.
+        $buildArgs = @(
             $(if ($i.UseZig) { 'zigbuild' } else { 'build' })
             '--release', '--locked'
             '--target', $i.Target
@@ -2016,10 +2238,10 @@ function Invoke-ProjectBuild {
         # the target, not build scripts and proc macros, which must stay
         # dynamic.
         if ($StaticCrt -and -not $i.UseZig) {
-            $cargoArgs += @('--config', "target.$($i.Triple).rustflags=['-C','target-feature=+crt-static']")
+            $buildArgs += @('--config', "target.$($i.Triple).rustflags=['-C','target-feature=+crt-static']")
         }
 
-        Invoke-Native -What "cargo $($cargoArgs[0]) $($i.Target)" -Command { cargo @cargoArgs } | Out-Null
+        Invoke-Native -What "cargo $($buildArgs[0]) $($i.Target)" -Command { cargo @buildArgs } | Out-Null
 
         $built = Join-Path $meta.target_directory "$($i.Triple)\release\$bin$($i.Ext)"
         if (-not (Test-Path -LiteralPath $built)) {
@@ -2043,7 +2265,9 @@ function Invoke-ProjectBuild {
         }
 
         $name = Get-ArtifactName -Info $i -Bin $bin -ReleaseVersion $ReleaseVersion
-        Copy-Item -LiteralPath $built -Destination (Join-Path $outPath $name)
+        $dest = Join-Path $outPath $name
+        New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+        Copy-Item -LiteralPath $built -Destination $dest
 
         $mb = [math]::Round((Get-Item -LiteralPath $built).Length / 1MB, 1)
         Write-Note "built $name ($mb MB)"
@@ -2054,10 +2278,41 @@ function Invoke-ProjectBuild {
 
 function Resolve-BuilderOutput {
     <#
-        Only 'artifacts' mode calls this, from preflight, to find the directory
-        that has to be gitignored. For a Rust build that is $BuildDir.
+        'artifacts' and 'archives' modes call this from preflight, to find the
+        directory the build fills. For a Rust build that is $BuildDir.
     #>
     return $BuildDir
+}
+
+function Get-ReleaseArchives {
+    <#
+        Only 'archives' mode calls this. Returns one entry per target: the
+        archive's file name, its format, the directory of $BuildOutput that
+        holds the target's binary, and the extra payload that goes in with it.
+
+        A Windows target gets a .zip, which Explorer opens. Any other target
+        gets a .tar.gz, which keeps the execute bit that a zip made on Windows
+        cannot hold.
+
+        Everything here comes from the settings, so a rehearsal can name the
+        archives before anything is built.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$BuildOutput,
+        [Parameter(Mandatory)][string]$ReleaseVersion
+    )
+
+    foreach ($i in @($Targets | Where-Object { $_ } | ForEach-Object { Get-TargetInfo $_ })) {
+        $format = if ($i.Windows) { 'zip' } else { 'tar.gz' }
+        $own    = if ($i.Windows) { $ExtraPayloadWindows } else { $ExtraPayloadUnix }
+
+        [pscustomobject]@{
+            Name      = "$ProjectName-$ReleaseVersion-$($i.Triple).$format"
+            Format    = $format
+            SourceDir = Join-Path $BuildOutput $i.Triple
+            Payload   = @(@($ExtraPayload) + @($own) | Where-Object { $_ })
+        }
+    }
 }
 
 function Get-ReleaseArtifacts {
@@ -2203,8 +2458,8 @@ Write-Step "Preflight"
 # to the else branch and fail on a function that does not exist, and setting
 # 'artifacts' in a template that has no Get-ReleaseArtifacts fails the same
 # cryptic way.
-if ($PackageMode -notin @('zip', 'artifacts')) {
-    throw "`$PackageMode is '$PackageMode'. It must be 'zip' or 'artifacts'."
+if ($PackageMode -notin @('zip', 'artifacts', 'archives')) {
+    throw "`$PackageMode is '$PackageMode'. It must be 'zip', 'artifacts' or 'archives'."
 }
 if ($PackageMode -eq 'artifacts' -and -not (Get-Command Get-ReleaseArtifacts -ErrorAction SilentlyContinue)) {
     throw ("`$PackageMode is 'artifacts', but this template defines no Get-ReleaseArtifacts. " +
@@ -2212,15 +2467,40 @@ if ($PackageMode -eq 'artifacts' -and -not (Get-Command Get-ReleaseArtifacts -Er
            "artifacts mode needs it to decide which of the build's files are release assets.")
 }
 
+if ($PackageMode -eq 'archives' -and -not (Get-Command Get-ReleaseArchives -ErrorAction SilentlyContinue)) {
+    throw ("`$PackageMode is 'archives', but this template defines no Get-ReleaseArchives. " +
+           "Only a template that builds for several targets has it, such as rust. Set it to 'zip'.")
+}
+
+# 'archives' is 'zip' once per target: each target's files plus its extra
+# payload, as a .zip or a .tar.gz, all in $OutDir. The seam says which.
+$archives = @()
+if ($PackageMode -eq 'archives') {
+    $archives = @(Get-ReleaseArchives -BuildOutput (Join-Path $RepoRoot (Resolve-BuilderOutput)) `
+                                      -ReleaseVersion $releaseVersion)
+    foreach ($a in $archives) {
+        $a | Add-Member -NotePropertyName Path -NotePropertyValue (Join-Path $OutDir $a.Name)
+    }
+
+    # The same check step 1 makes for the one zip, and for the same reason.
+    $existing = @($archives | Where-Object { Test-Path -LiteralPath $_.Path })
+    if ($existing.Count -gt 0 -and -not $Force -and -not $mayReuse) {
+        $msg = ("$(($existing | ForEach-Object { $_.Name }) -join ', ') already exists in $OutDir. " +
+                "Bump the version in $VersionFile, or re-run with -Force to replace it.")
+        if ($isDryRun) { Write-Warn "would fail: $msg" } else { throw $msg }
+    }
+}
+
 # Where artifacts land differs by mode, but either way it must be ignored.
-$artifactDir = if ($PackageMode -eq 'zip') { $OutDir } else { Join-Path $RepoRoot (Resolve-BuilderOutput) }
+$artifactDir = if ($PackageMode -eq 'artifacts') { Join-Path $RepoRoot (Resolve-BuilderOutput) } else { $OutDir }
 Assert-ArtifactDirIgnored -Paths @($artifactDir) -Soft:($isDryRun -or -not $Tag)
 
 # Found now, before tests and build, so they can be skipped. Empty means build.
 $reuseAssets = @()
 if ($mayReuse) {
     $reuseAssets = @(Find-ExistingAssets -ReleaseVersion $releaseVersion -ZipPath $zipPath `
-                                         -ArtifactDir $artifactDir)
+                                         -ArtifactDir $artifactDir `
+                                         -ArchivePaths @($archives | ForEach-Object { $_.Path }))
     if ($reuseAssets.Count -gt 0) {
         Write-Note "$releaseVersion is already built; -Ship copies that build without a rebuild"
     }
@@ -2230,11 +2510,20 @@ if ($mayReuse) {
 }
 $reusing = $reuseAssets.Count -gt 0
 
-# Only a zip carries $ExtraPayload. In artifacts mode nothing in it ships, so
-# requiring it to exist would only demand files the release never uses.
+# Only an archive carries $ExtraPayload. In artifacts mode nothing in it ships,
+# so requiring it to exist would only demand files the release never uses.
 if ($PackageMode -eq 'zip') {
     # A reused zip already holds its payload; the files need not exist now.
     if (-not $reusing) { Assert-ExtraPayload }
+}
+elseif ($PackageMode -eq 'archives') {
+    if (-not $reusing) {
+        # Each archive has its own list, and most entries are in all of them.
+        Assert-ExtraPayload -Entries @($archives | ForEach-Object { $_.Payload } | Select-Object -Unique)
+        Assert-UnixScriptLineEndings -Soft:$isDryRun -Entries @(
+            $archives | Where-Object { $_.Format -eq 'tar.gz' } |
+                ForEach-Object { $_.Payload } | Select-Object -Unique)
+    }
 }
 elseif (@($ExtraPayload).Count -gt 0) {
     Write-Note "`$ExtraPayload ignored in artifacts mode ($(@($ExtraPayload).Count) entries)"
@@ -2282,7 +2571,7 @@ else {
 
 Write-Step "Packaging"
 
-# Two shapes of release, chosen by PackageMode in release.settings.psd1.
+# Three shapes of release, chosen by PackageMode in release.settings.psd1.
 #
 #   'zip'       The build produced a directory of files. Stage it with
 #               $ExtraPayload and compress the result into one archive.
@@ -2291,6 +2580,10 @@ Write-Step "Packaging"
 #               files - an installer, say. Re-zipping those would only force
 #               the user to unpack an installer before running it, so they are
 #               uploaded as they are.
+#
+#   'archives'  The build produced one directory per target. Each is staged
+#               with its own extra payload and compressed into its own
+#               archive: a .zip for Windows, a .tar.gz for anything else.
 #
 # Either way the step ends with $assets holding everything to attach to the
 # release, each file paired with a .sha256 sidecar.
@@ -2322,6 +2615,40 @@ elseif ($PackageMode -eq 'zip') {
     }
 
     $assets = @($zipPath, "$zipPath.sha256")
+}
+elseif ($PackageMode -eq 'archives') {
+    if (-not $isDryRun -and -not (Test-Path -LiteralPath $OutDir)) {
+        New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    }
+
+    foreach ($a in $archives) {
+        if ($isDryRun) {
+            Write-Note "would package $($a.SourceDir)"
+            foreach ($e in $a.Payload) { Write-Note "  + $e" }
+            Write-Note "would write $($a.Path) and $($a.Name).sha256"
+            continue
+        }
+
+        # What the build made is what runs; the payload is read, not run,
+        # apart from scripts, which the tar writer finds by their first line.
+        $sourcePrefix = (Resolve-Path -LiteralPath $a.SourceDir).Path.TrimEnd('\', '/') +
+                        [System.IO.Path]::DirectorySeparatorChar
+        $built = @(Get-ChildItem -LiteralPath $a.SourceDir -Recurse -File |
+                   ForEach-Object { $_.FullName.Substring($sourcePrefix.Length).Replace('\', '/') })
+
+        $staging = New-StagingTree -BuildOutput $a.SourceDir -Payload $a.Payload
+        try {
+            if ($a.Format -eq 'zip') { New-ReleaseZip -SourceDir $staging -ZipPath $a.Path }
+            else { New-ReleaseTarGz -SourceDir $staging -TarPath $a.Path -Executable $built }
+        }
+        finally {
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        New-ChecksumSidecar -FilePath $a.Path | Out-Null
+    }
+
+    $assets = @($archives | ForEach-Object { $_.Path; "$($_.Path).sha256" })
 }
 else {
     $artifacts = Get-ReleaseArtifacts -BuildOutput $buildOutput `
@@ -2377,7 +2704,7 @@ if ($isDryRun) {
     Write-Warn "Add -Apply to the same command to run it for real."
 }
 elseif ($Publish) {
-    Write-Note "Release $tagName is live with the zip attached."
+    Write-Note "Release $tagName is live with its files attached."
     Write-Note "  gh release view $tagName --web"
 }
 elseif ($Tag) {
